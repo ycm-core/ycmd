@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with ycmd.  If not, see <http://www.gnu.org/licenses/>.
 
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 from unittest import TestCase
 from hamcrest import ( all_of,
                        assert_that,
@@ -1576,3 +1576,29 @@ class LanguageServerCompleterTest( TestCase ):
     # Point to the right of range.
     # +1 because diags are half-open ranges.
     _Check_Distance( ( 3, 8 ), ( 0, 2 ), ( 3, 5 ) , 4 )
+
+
+class WatchdogHandlerTest( TestCase ):
+  def test_WatchdogHandler_FiltersByBasename( self ):
+    from watchdog.events import FileModifiedEvent
+    server = MagicMock()
+    globs = [ '/proj/crates/a/**/*.rs', '/proj/crates/a/**/Cargo.{toml,lock}' ]
+    handler = lsc.WatchdogHandler( server, globs )
+
+    for path, expected in [ ( '/proj/crates/a/src/lib.rs', True ),
+                            ( '/proj/crates/a/Cargo.lock', True ),
+                            ( '/proj/crates/a/x.log', False ),
+                            ( '/proj/target/tmp/y.rs', False ) ]:
+      server.reset_mock()
+      handler.dispatch( FileModifiedEvent( path ) )
+      assert server.GetConnection.called == expected, path
+
+
+  def test_LanguageServerCompleter_ReRegisterReplacesObserver( self ):
+    completer = lsc.LanguageServerConnection.__new__(
+      lsc.LanguageServerConnection )
+    observer = MagicMock()
+    completer._observers = { 'id': observer, 'other': MagicMock() }
+    completer._CancelWatchdogThreads( 'id' )
+    assert list( completer._observers ) == [ 'other' ]
+    observer.stop.assert_called_once()

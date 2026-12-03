@@ -26,9 +26,10 @@ import os
 import socket
 import time
 import queue
+import re
 import subprocess
 import threading
-from watchdog.events import PatternMatchingEventHandler
+from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
 from ycmd import extra_conf_store, responses, utils
@@ -298,8 +299,13 @@ class LanguageServerConnection( threading.Thread ):
     pass # pragma: no cover
 
 
-  def _CancelWatchdogThreads( self ):
-    for observer in self._observers:
+  def _CancelWatchdogThreads( self, registration_id = None ):
+    if registration_id is None:
+      ids = list( self._observers )
+    else:
+      ids = [ registration_id ] if registration_id in self._observers else []
+    for reg_id in ids:
+      observer = self._observers.pop( reg_id )
       observer.stop()
       observer.join()
 
@@ -343,7 +349,7 @@ class LanguageServerConnection( threading.Thread ):
     self._notification_handler = notification_handler
 
     self._collector = RejectCollector()
-    self._observers = []
+    self._observers = {}
 
 
   @contextlib.contextmanager
@@ -602,12 +608,16 @@ class LanguageServerConnection( threading.Thread ):
           if os.path.isdir( pattern ):
             pattern = os.path.join( pattern, '**' )
           globs.append( pattern )
+        # A re-registration with the same id replaces the previous one
+        # (otherwise we leak an observer per registration and process every
+        # file event once for each of them).
+        self._CancelWatchdogThreads( reg[ 'id' ] )
         observer = Observer()
         observer.schedule( self._watchdog_factory( globs ),
                            self._project_directory,
                            recursive = True )
         observer.start()
-        self._observers.append( observer )
+        self._observers[ reg[ 'id' ] ] = observer
     self.SendResponse( lsp.Void( request ) )
 
 
@@ -627,7 +637,7 @@ class LanguageServerConnection( threading.Thread ):
       elif method == 'client/unregisterCapability':
         for reg in request[ 'params' ][ 'unregisterations' ]:
           if reg[ 'method' ] == 'workspace/didChangeWatchedFiles':
-            self._CancelWatchdogThreads()
+            self._CancelWatchdogThreads( reg[ 'id' ] )
         self.SendResponse( lsp.Void( request ) )
       elif method == 'workspace/workspaceFolders':
         self.SendResponse(
@@ -3688,10 +3698,59 @@ class EditCollector:
     connection.SendResponse( lsp.ApplyEditResponse( request, True ) )
 
 
-class WatchdogHandler( PatternMatchingEventHandler ):
+def _ExpandBraces( pattern ):
+  match = re.search( r'\{([^{}]*)\}', pattern )
+  if not match:
+    return [ pattern ]
+  return [ expanded
+           for option in match.group( 1 ).split( ',' )
+           for expanded in _ExpandBraces( pattern[ : match.start() ] +
+                                          option +
+                                          pattern[ match.end() : ] ) ]
+
+
+def _GlobToRegex( glob ):
+  """Translates an LSP glob (supporting *, ?, ** and {a,b}) to a regex."""
+  out = []
+  i = 0
+  while i < len( glob ):
+    if glob.startswith( '**/', i ):
+      out.append( '(?:.*/)?' )
+      i += 3
+    elif glob.startswith( '**', i ):
+      out.append( '.*' )
+      i += 2
+    elif glob[ i ] == '*':
+      out.append( '[^/]*' )
+      i += 1
+    elif glob[ i ] == '?':
+      out.append( '[^/]' )
+      i += 1
+    else:
+      out.append( re.escape( glob[ i ] ) )
+      i += 1
+  return ''.join( out )
+
+
+class WatchdogHandler( FileSystemEventHandler ):
   def __init__( self, server, patterns ):
-    super().__init__( patterns )
+    super().__init__()
     self._server = server
+    # The server can register hundreds of globs. We match them all with a
+    # single regex rather than testing each one for every file event.
+    regexes = [ _GlobToRegex( expanded )
+                for pattern in patterns
+                for expanded in _ExpandBraces( pattern ) ]
+    self._matcher = re.compile(
+      '(?:' + '|'.join( regexes ) + ')\\Z' if regexes else r'(?!)' ).match
+
+
+  def dispatch( self, event ):
+    paths = [ event.src_path ]
+    if getattr( event, 'dest_path', None ):
+      paths.append( event.dest_path )
+    if any( self._matcher( os.fsdecode( p ) ) for p in paths ):
+      super().dispatch( event )
 
 
   def on_created( self, event ):
