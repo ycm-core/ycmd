@@ -2200,12 +2200,12 @@ class LanguageServerCompleter( Completer ):
 
       self.GetConnection().SendNotification( msg )
     elif action == lsp.ServerFileState.CHANGE_FILE:
-      # FIXME: DidChangeTextDocument doesn't actually do anything
-      # different from DidOpenTextDocument other than send the right
-      # message, because we don't actually have a mechanism for generating
-      # the diffs. This isn't strictly necessary, but might lead to
-      # performance problems.
-      msg = lsp.DidChangeTextDocument( file_state, contents )
+      # FIXME: DidChangeTextDocument always sends the whole document, because
+      # we don't actually have a mechanism for generating the diffs. This isn't
+      # strictly necessary, but might lead to performance problems.
+      msg = lsp.DidChangeTextDocument( file_state,
+                                       contents,
+                                       self._sync_type == 'Incremental' )
       self.GetConnection().SendNotification( msg )
 
 
@@ -2260,7 +2260,9 @@ class LanguageServerCompleter( Completer ):
 
       action = file_state.GetSavedFileAction( contents )
       if action == lsp.ServerFileState.CHANGE_FILE:
-        msg = lsp.DidChangeTextDocument( file_state, contents )
+        msg = lsp.DidChangeTextDocument( file_state,
+                                         contents,
+                                         self._sync_type == 'Incremental' )
         self.GetConnection().SendNotification( msg )
 
     return files_to_purge
