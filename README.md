@@ -284,6 +284,11 @@ wouldn't usually know about. The value is a list of dictionaries containing:
   as `${port}` (see below examples).
 - `filetypes`: list of supported filetypes.
 - `project_root_files`: Tells ycmd which files indicate project root.
+- `languageId`: optional. The LSP `languageId` to send when opening a
+  document. By default, ycmd sends the file's filetype(s) (joined with `/`),
+  but some servers only work with specific values (e.g. `robotcode` requires
+  `robotframework`). Either a string, used for all files, or a dictionary
+  mapping filetype to `languageId`, e.g. `{ "robot": "robotframework" }`.
 - `capabilities`: Overrides the default LSP capabilities of ycmd.
   - If you enable `workspace/configuration` support, check the extra conf
     details, relevant to LSP servers.

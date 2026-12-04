@@ -16,7 +16,8 @@
 # along with ycmd.  If not, see <http://www.gnu.org/licenses/>.
 
 from ycmd.completers.language_server import language_server_protocol as lsp
-from hamcrest import assert_that, equal_to, calling, is_not, raises
+from hamcrest import ( assert_that, equal_to, calling, has_entries, has_entry,
+                       is_not, raises )
 from unittest import TestCase
 from ycmd.tests.test_utils import UnixOnly, WindowsOnly
 
@@ -142,6 +143,20 @@ class LanguageServerProtocolTest( TestCase ):
     assert_that( file2_state.version, equal_to( 0 ) )
     assert_that( file2_state.checksum, equal_to( None ) )
     assert_that( file2_state.state, equal_to( lsp.ServerFileState.CLOSED ) )
+
+
+  def test_DidOpenTextDocument_LanguageId( self ):
+    file_state = lsp.ServerFileState( '/foo/bar.robot' )
+    file_state.GetDirtyFileAction( 'contents' )
+    message = lsp.DidOpenTextDocument( file_state,
+                                       'robotframework',
+                                       'contents' )
+    assert_that( lsp.Parse( message.split( b'\r\n\r\n', 1 )[ 1 ] ),
+                 has_entry( 'params', has_entry( 'textDocument', has_entries( {
+                   'languageId': 'robotframework',
+                   'text': 'contents',
+                   'version': file_state.version,
+                 } ) ) ) )
 
 
   @UnixOnly
