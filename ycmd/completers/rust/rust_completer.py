@@ -204,12 +204,10 @@ class RustCompleter( language_server_completer.LanguageServerCompleter ):
     except language_server_completer.NoHoverInfoException:
       raise RuntimeError( 'No documentation available.' )
 
-    # Strips all empty lines and lines starting with "```" to make the hover
-    # response look like plain text. For the format, see the comment in GetType.
-    lines = hover_response[ 'value' ].split( '\n' )
-    documentation = '\n'.join(
-      line for line in lines if line and not line.startswith( '```' ) ).strip()
-    return responses.BuildDetailedInfoResponse( documentation )
+    # rust-analyzer's hover is markdown. Return it as such, so that clients can
+    # highlight it (including the fenced rust code blocks).
+    return responses.BuildDetailedInfoResponse( hover_response[ 'value' ],
+                                                filetype = 'markdown' )
 
 
   def ExtraCapabilities( self ):
