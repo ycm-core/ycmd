@@ -1,6 +1,6 @@
 {
   "description": "ycmd tsserver runtime area with required typescript version and plugins",
   "dependencies": {
-    "typescript": "5.7.2"
+    "typescript": "6.0.3"
   }
 }

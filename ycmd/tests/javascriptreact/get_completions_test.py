@@ -74,8 +74,10 @@ class GetCompletionsTest( TestCase ):
             'extra_menu_info': '(property) Document.alinkColor: string',
              'detailed_info':  '(property) Document.alinkColor: string\n'
                                '\n'
-                               'Sets or gets the color of all active links '
-                               'in the document.\n'
+                               'Returns or sets the color of an active link '
+                               'in the document body. A link is active during '
+                               'the time between mousedown and mouseup '
+                               'events.\n'
                                '\n'
                                'deprecated: [MDN Reference]'
                                '(https://developer.mozilla.org/docs/Web/'
