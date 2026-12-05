@@ -349,3 +349,94 @@ class ProjectDetectionTest( TestCase ):
             project_dir / 'tools/x/src/main.rs' ),
           equal_to( str( project_dir / 'tools' / 'x' ) )
         )
+
+
+def Package( name, workspace = None ):
+  manifest = ( '[package]\n'
+               f'name = "{ name }"\n'
+               'version = "0.1.0"\n'
+               'edition = "2021"\n' )
+  if workspace:
+    manifest += f'workspace = "{ workspace }"\n'
+  return manifest
+
+
+CARGO_WORKSPACE_LAYOUT = {
+  'Cargo.toml': '[workspace]\n'
+                'resolver = "2"\n'
+                'members = [ "crates/*" ]\n'
+                'exclude = [ "excluded" ]\n',
+  'crates/a/Cargo.toml': Package( 'a' ),
+  'crates/a/src/lib.rs': '',
+  'crates/a/src/deep/mod.rs': '',
+  'crates/b/Cargo.toml': Package( 'b' ),
+  'crates/b/src/lib.rs': '',
+  # Not a member of the outer workspace, so it's its own project
+  'excluded/Cargo.toml': Package( 'excluded' ),
+  'excluded/src/lib.rs': '',
+  # A member of a workspace which isn't in a parent directory
+  'elsewhere/Cargo.toml': '[workspace]\n'
+                          'resolver = "2"\n'
+                          'members = [ "../pointer" ]\n',
+  'pointer/Cargo.toml': Package( 'pointer', workspace = '../elsewhere' ),
+  'pointer/src/lib.rs': '',
+}
+
+
+class CargoProjectDetectionTest( TestCase ):
+  @IsolatedYcmd()
+  def test_ProjectDetection_Cargo_Workspace( self, app ):
+    with TemporaryProjectLayout( CARGO_WORKSPACE_LAYOUT ) as project_dir:
+      completer = handlers._server_state.GetFiletypeCompleter( [ 'rust' ] )
+      for filepath, workspace in [
+        ( 'crates/a/src/lib.rs', '.' ),
+        ( 'crates/a/src/deep/mod.rs', '.' ),
+        ( 'crates/b/src/lib.rs', '.' ),
+        ( 'excluded/src/lib.rs', 'excluded' ),
+        ( 'pointer/src/lib.rs', 'elsewhere' ),
+      ]:
+        assert_that(
+          completer.GetWorkspaceForFilepath( str( project_dir / filepath ),
+                                             strict = True ),
+          equal_to( str( ( project_dir / workspace ).resolve() ) ),
+          filepath )
+
+
+  @IsolatedYcmd()
+  def test_ProjectDetection_Cargo_Cached( self, app ):
+    with TemporaryProjectLayout( CARGO_WORKSPACE_LAYOUT ) as project_dir:
+      completer = handlers._server_state.GetFiletypeCompleter( [ 'rust' ] )
+      filepath = str( project_dir / 'crates/a/src/lib.rs' )
+      expected = str( project_dir.resolve() )
+      assert_that( completer.GetWorkspaceForFilepath( filepath ),
+                   equal_to( expected ) )
+      with patch( 'ycmd.utils.SafePopen' ) as popen:
+        assert_that( completer.GetWorkspaceForFilepath( filepath ),
+                     equal_to( expected ) )
+        popen.assert_not_called()
+
+
+  @IsolatedYcmd()
+  def test_ProjectDetection_Cargo_NotAvailable( self, app ):
+    # Without cargo, we fall back to looking for Cargo.lock/Cargo.toml, which
+    # gets the excluded crate wrong
+    with TemporaryProjectLayout( CARGO_WORKSPACE_LAYOUT ) as project_dir:
+      completer = handlers._server_state.GetFiletypeCompleter( [ 'rust' ] )
+      with patch.object( completer, '_cargo_path', None ):
+        assert_that(
+          completer.GetWorkspaceForFilepath(
+            str( project_dir / 'excluded/src/lib.rs' ) ),
+          equal_to( str( project_dir ) ) )
+
+
+  @IsolatedYcmd()
+  def test_ProjectDetection_Cargo_Fails( self, app ):
+    # An invalid manifest: cargo fails, so we use the Cargo.toml heuristic
+    with TemporaryProjectLayout( {
+      'Cargo.toml': 'this is not toml',
+      'src/main.rs': '',
+    } ) as project_dir:
+      completer = handlers._server_state.GetFiletypeCompleter( [ 'rust' ] )
+      assert_that(
+        completer.GetWorkspaceForFilepath( str( project_dir / 'src/main.rs' ) ),
+        equal_to( str( project_dir ) ) )
