@@ -174,9 +174,15 @@ class SignatureHelpTest( TestCase ):
             'activeSignature': 0,
             'activeParameter': 1,
             'signatures': contains_exactly(
-              SignatureMatcher( 'def center( width: int, fillchar: str=... )',
-                                [ ParameterMatcher( 12, 22 ),
-                                  ParameterMatcher( 24, 41 ) ] )
+              # typeshed has overloads for LiteralString and str
+              SignatureMatcher( 'def center( width: SupportsIndex, '
+                                'fillchar: LiteralString=" " )',
+                                [ ParameterMatcher( 12, 32 ),
+                                  ParameterMatcher( 34, 61 ) ] ),
+              SignatureMatcher( 'def center( width: SupportsIndex, '
+                                'fillchar: str=" " )',
+                                [ ParameterMatcher( 12, 32 ),
+                                  ParameterMatcher( 34, 51 ) ] )
             ),
           } ),
         } )
