@@ -737,21 +737,22 @@ class LanguageServerCompleterTest( TestCase ):
 
 
   @IsolatedYcmd()
-  def test_LanguageServerCompleter_RejectWorkspaceConfigurationRequest(
+  def test_LanguageServerCompleter_WorkspaceConfigurationRequest_NullDefault(
       self, app ):
     completer = MockCompleter()
-    notification = {
+    request = {
       'jsonrpc': '2.0',
       'method': 'workspace/configuration',
       'id': 1234,
       'params': {
-        'items': [ { 'section': 'whatever' } ]
+        'items': [ { 'section': 'whatever' }, { 'section': 'other' } ]
       }
     }
     with patch( 'ycmd.completers.language_server.'
-                'language_server_protocol.Reject' ) as reject:
-      completer.GetConnection()._DispatchMessage( notification )
-      reject.assert_called_with( notification, lsp.Errors.MethodNotFound )
+                'language_server_protocol.Accept' ) as accept:
+      completer.GetConnection()._DispatchMessage( request )
+      # One null per requested item, per the LSP spec
+      accept.assert_called_with( request, [ None, None ] )
 
 
   @IsolatedYcmd()
@@ -1635,3 +1636,36 @@ class LanguageServerCompleterTest( TestCase ):
     # Point to the right of range.
     # +1 because diags are half-open ranges.
     _Check_Distance( ( 3, 8 ), ( 0, 2 ), ( 3, 5 ) , 4 )
+
+
+  @IsolatedYcmd()
+  def test_LanguageServerCompleter_EditorFormattingOptions( self, app ):
+    completer = MockCompleter()
+    filepath = os.path.abspath( '/foo' )
+    uri = lsp.FilePathToUri( filepath )
+    options = { 'tab_size': 2, 'insert_spaces': True }
+
+    assert_that( completer.EditorFormattingOptions( uri ), equal_to( None ) )
+
+    # Remembered from a command request
+    request_data = RequestWrap( BuildRequest( filepath = filepath,
+                                              options = dict( options ) ) )
+    with patch.object( completer,
+                       'GetSubcommandsMap',
+                       return_value = { 'Cmd': lambda *args: None } ):
+      completer.OnUserCommand( [ 'Cmd' ], request_data )
+    assert_that( completer.EditorFormattingOptions( uri ), equal_to( options ) )
+    assert_that( completer.EditorFormattingOptions(
+                   lsp.FilePathToUri( os.path.abspath( '/bar' ) ) ),
+                 equal_to( None ) )
+    assert_that( completer.EditorFormattingOptions( None ), equal_to( None ) )
+
+    # It's a copy, as Format consumes the request's options
+    request_data[ 'options' ].clear()
+    assert_that( completer.EditorFormattingOptions( uri ), equal_to( options ) )
+
+    # Forgotten if the latest request for the file didn't have any
+    completer.ResolveFixit( RequestWrap( BuildRequest(
+      filepath = filepath,
+      fixit = { 'chunks': [] } ) ) )
+    assert_that( completer.EditorFormattingOptions( uri ), equal_to( None ) )

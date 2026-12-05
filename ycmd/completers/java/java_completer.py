@@ -88,6 +88,19 @@ DEFAULT_EXTENSION_PATH = os.path.abspath( os.path.join(
 #  - By _default_ we use a clean workspace (see default_settings.json) on each
 #    ycmd instance
 #  - An option is available to re-use workspaces
+# jdt.ls requests these (via workspace/configuration) when generating or
+# formatting code. We answer with the editor's settings if we know them (from
+# the request options), otherwise from the 'ls' settings, otherwise jdt.ls's own
+# defaults; if we answered null, it would use tabs.
+EDITOR_FORMATTING_OPTIONS = {
+  'java.format.insertSpaces': 'insert_spaces',
+  'java.format.tabSize': 'tab_size',
+}
+CONFIGURATION_DEFAULTS = {
+  'java.format.insertSpaces': True,
+  'java.format.tabSize': 4,
+}
+
 CLEAN_WORKSPACE_OPTION = 'java_jdtls_use_clean_workspace'
 
 # jdt.ls workspace areas are mutable and written by the server. Putting them
@@ -349,6 +362,30 @@ class JavaCompleter( language_server_completer.LanguageServerCompleter ):
 
   def SupportedFiletypes( self ):
     return [ 'java' ]
+
+
+  def WorkspaceConfigurationResponse( self, request ):
+    """Answer from the editor's formatting options, or the 'ls' settings,
+    which may use jdt.ls's dotted names (e.g. 'java.format.tabSize') or the
+    equivalent nested dicts."""
+    settings = self._settings.get( 'ls', {} )
+
+    def Lookup( item ):
+      section = item.get( 'section', '' )
+      if section in EDITOR_FORMATTING_OPTIONS:
+        options = self.EditorFormattingOptions( item.get( 'scopeUri' ) )
+        if options and EDITOR_FORMATTING_OPTIONS[ section ] in options:
+          return options[ EDITOR_FORMATTING_OPTIONS[ section ] ]
+      if section in settings:
+        return settings[ section ]
+      value = settings
+      for part in section.split( '.' ):
+        if not isinstance( value, dict ) or part not in value:
+          return CONFIGURATION_DEFAULTS.get( section )
+        value = value[ part ]
+      return value
+
+    return [ Lookup( item ) for item in request[ 'params' ][ 'items' ] ]
 
 
   def GetSignatureTriggerCharacters( self, server_trigger_characters ):

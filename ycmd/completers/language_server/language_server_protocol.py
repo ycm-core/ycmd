@@ -315,6 +315,7 @@ def Initialize( request_id,
         }
       },
       'workspaceFolders': True,
+      'configuration': True,
     },
     'textDocument': {
       'codeAction': {

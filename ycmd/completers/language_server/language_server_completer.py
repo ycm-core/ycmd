@@ -1001,6 +1001,11 @@ class LanguageServerCompleter( Completer ):
     self._server_info_mutex = threading.Lock()
     self.ServerReset()
 
+    # The client's formatting options (tab_size, insert_spaces) by filepath, as
+    # sent with the latest command request for that file. Servers can ask for
+    # these via workspace/configuration while handling the command.
+    self._editor_formatting_options = {}
+
     # LSP allows servers to return an incomplete list of completions. The cache
     # cannot be used in that case and the current column must be sent to the
     # language server for the subsequent completion requests; otherwise, the
@@ -1729,8 +1734,9 @@ class LanguageServerCompleter( Completer ):
 
   def WorkspaceConfigurationResponse( self, request ):
     """If the concrete completer wants to respond to workspace/configuration
-       requests, it should override this method."""
-    return None
+       requests, it should override this method. The default implementation
+       returns null for each requested item, per the LSP spec."""
+    return [ None for item in request[ 'params' ][ 'items' ] ]
 
 
   def ExtraCapabilities( self ):
@@ -1775,6 +1781,35 @@ class LanguageServerCompleter( Completer ):
          a callable.
     If there are no custom subcommands, an empty dict should be returned."""
     return {}
+
+
+  def OnUserCommand( self, arguments, request_data ):
+    self._RememberEditorFormattingOptions( request_data )
+    return super().OnUserCommand( arguments, request_data )
+
+
+  def _RememberEditorFormattingOptions( self, request_data ):
+    filepath = request_data.get( 'filepath' )
+    if not filepath:
+      return
+    options = request_data.get( 'options' )
+    if options:
+      # Copy, as e.g. Format consumes them
+      self._editor_formatting_options[ filepath ] = dict( options )
+    else:
+      self._editor_formatting_options.pop( filepath, None )
+
+
+  def EditorFormattingOptions( self, uri ):
+    """Returns the client's formatting options (a dict with tab_size and
+    insert_spaces) sent with the latest command request for the file |uri|, or
+    None if there were none."""
+    if not uri:
+      return None
+    try:
+      return self._editor_formatting_options.get( lsp.UriToFilePath( uri ) )
+    except lsp.InvalidUriException:
+      return None
 
 
   def GetSubcommandsMap( self ):
@@ -3060,6 +3095,7 @@ class LanguageServerCompleter( Completer ):
 
 
   def ResolveFixit( self, request_data ):
+    self._RememberEditorFormattingOptions( request_data )
     fixit = request_data[ 'fixit' ]
     if 'command' not in fixit:
       # Somebody has sent us an already resolved fixit.
