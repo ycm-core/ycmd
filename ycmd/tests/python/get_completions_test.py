@@ -181,7 +181,8 @@ class GetCompletionsTest( TestCase ):
         'data': has_entries( {
           'completions': contains_exactly(
             CompletionEntryMatcher(
-              'center', 'def center(width: int, fillchar: str=...)' )
+              'center',
+              'def center(width: SupportsIndex, fillchar: LiteralString=" ")' )
           ),
           'errors': empty()
         } )

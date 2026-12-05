@@ -32,6 +32,7 @@ from unittest import TestCase
 from pprint import pformat
 import itertools
 import os
+import time
 import requests
 
 from ycmd import handlers
@@ -108,8 +109,15 @@ def RunFixItTest( app, test ):
     test_no_expect.pop( 'expect' )
     response = RunTest( app, test_no_expect )
     request = test[ 'request' ]
+    chosen = test[ 'chosen_fixit' ]
+    if isinstance( chosen, str ):
+      # Choose by title, as the order and set of assists vary between
+      # rust-analyzer versions
+      titles = [ fixit[ 'text' ] for fixit in response[ 'fixits' ] ]
+      assert chosen in titles, f'{ chosen } not in { titles }'
+      chosen = titles.index( chosen )
     request.update( {
-      'fixit': response[ 'fixits' ][ test[ 'chosen_fixit' ] ]
+      'fixit': response[ 'fixits' ][ chosen ]
     } )
     test[ 'route' ] = '/resolve_fixit'
   RunTest( app, test )
@@ -578,12 +586,26 @@ class SubcommandsTest( TestCase ):
   def test_Subcommands_FixIt_Basic( self, app ):
     filepath = PathToTestFile( 'common', 'src', 'main.rs' )
 
+    # The 'mut' FixIt comes from cargo check's diagnostics, so wait for them
+    contents = ReadFile( filepath )
+    for _ in range( 120 ):
+      diags = app.post_json( '/event_notification', BuildRequest(
+        event_name = 'FileReadyToParse',
+        contents = contents,
+        filepath = filepath,
+        filetype = 'rust' ) ).json
+      if any( '[E0384]' in diag[ 'text' ] for diag in diags ):
+        break
+      time.sleep( 0.5 )
+    else:
+      raise AssertionError( 'Timed out waiting for cargo check diagnostics' )
+
     for line, column, choice, chunks in [
-      ( 18, 2, 4, [
+      ( 18, 2, 'Change visibility to pub(crate)', [
         ChunkMatcher( 'pub(crate) ',
                       LocationMatcher( filepath, 18, 1 ),
                       LocationMatcher( filepath, 18, 1 ) ) ] ),
-      ( 27, 5, 0, [
+      ( 26, 9, 'consider making this binding mutable: `mut `', [
         ChunkMatcher( 'mut ',
                       LocationMatcher( filepath, 26, 9 ),
                       LocationMatcher( filepath, 26, 9 ) ) ] ),

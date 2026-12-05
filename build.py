@@ -89,14 +89,14 @@ DYNAMIC_PYTHON_LIBRARY_REGEX = """
   )$
 """
 
-JDTLS_REQUIRED_JAVA_VERSION = 21
-JDTLS_MILESTONE = '1.51.0'
-JDTLS_BUILD_STAMP = '202510022025'
+JDTLS_REQUIRED_JAVA_VERSION = 25
+JDTLS_MILESTONE = '1.63.0'
+JDTLS_BUILD_STAMP = '202610191322'
 JDTLS_SHA256 = (
-  '8a59372117881bf5bdc0220f2254472846b88137c058f344b00a7d41427745a1'
+  'b1f2abe0b3cccb462cf64fb4a5587c7d09df60cf8be7748b152cbd89d018bdc4'
 )
 
-DEFAULT_RUST_TOOLCHAIN = '1.91.1'
+DEFAULT_RUST_TOOLCHAIN = '1.100.1'
 RUST_ANALYZER_DIR = p.join( DIR_OF_THIRD_PARTY, 'rust-analyzer' )
 
 BUILD_ERROR_MESSAGE = (
@@ -981,7 +981,7 @@ def EnableGoCompleter( args ):
   new_env.pop( 'GOROOT', None )
   new_env[ 'GOBIN' ] = p.join( new_env[ 'GOPATH' ], 'bin' )
 
-  gopls = 'golang.org/x/tools/gopls@v0.20.0'
+  gopls = 'golang.org/x/tools/gopls@v0.24.0'
   CheckCall( [ go, 'install', gopls ],
              env = new_env,
              quiet = args.quiet,

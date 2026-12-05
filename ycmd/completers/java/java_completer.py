@@ -342,6 +342,10 @@ class JavaCompleter( language_server_completer.LanguageServerCompleter ):
     return {
       'bundles': self._bundles,
 
+      # Older jdt.ls (1.51 and earlier, at least) enabled signature help unless
+      # the client turned it off; 1.63 leaves it off unless the client asks.
+      'java.signatureHelp.enabled': True,
+
       # This disables re-checking every open file on every change to every file.
       # But can lead to stale diagnostics. Unfortunately, this can be kind of
       # annoying, so we don't enable it by default. JDT does re-validate if you
