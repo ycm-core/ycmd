@@ -44,10 +44,13 @@ from ycmd.tests.test_utils import ( BuildRequest,
                                     ChunkMatcher,
                                     DummyCompleter,
                                     LocationMatcher,
-                                    RangeMatcher )
+                                    RangeMatcher,
+                                    UnixOnly )
 from ycmd.tests.language_server import IsolatedYcmd, PathToTestFile
 from ycmd import handlers, utils, responses
 import os
+import subprocess
+import sys
 
 
 class MockCompleter( lsc.LanguageServerCompleter, DummyCompleter ):
@@ -1576,3 +1579,45 @@ class LanguageServerCompleterTest( TestCase ):
     # Point to the right of range.
     # +1 because diags are half-open ranges.
     _Check_Distance( ( 3, 8 ), ( 0, 2 ), ( 3, 5 ) , 4 )
+
+
+  @patch( 'ycmd.completers.language_server.language_server_completer.'
+          'SERVER_EXIT_TIMEOUT', 0.5 )
+  def test_StopServerProcess_ExitsCleanly( self ):
+    handle = subprocess.Popen( [ sys.executable, '-c', 'pass' ] )
+    with patch.object( handle, 'terminate' ) as terminate:
+      lsc._StopServerProcess( handle, 'test' )
+      terminate.assert_not_called()
+    assert_that( handle.poll(), equal_to( 0 ) )
+
+
+  @patch( 'ycmd.completers.language_server.language_server_completer.'
+          'SERVER_EXIT_TIMEOUT', 0.5 )
+  def test_StopServerProcess_Terminated( self ):
+    # A server which doesn't exit when asked is terminated
+    handle = subprocess.Popen( [ sys.executable,
+                                 '-c',
+                                 'import time; time.sleep( 60 )' ] )
+    with patch.object( handle, 'kill', wraps = handle.kill ) as kill:
+      lsc._StopServerProcess( handle, 'test' )
+      kill.assert_not_called()
+    assert_that( handle.poll(), is_not( None ) )
+
+
+  @UnixOnly
+  @patch( 'ycmd.completers.language_server.language_server_completer.'
+          'SERVER_EXIT_TIMEOUT', 0.5 )
+  def test_StopServerProcess_Killed( self ):
+    # A server which ignores SIGTERM too is killed
+    handle = subprocess.Popen( [
+      sys.executable,
+      '-c',
+      'import signal, sys, time\n'
+      'signal.signal( signal.SIGTERM, signal.SIG_IGN )\n'
+      'print( "ready", flush = True )\n'
+      'time.sleep( 60 )' ], stdout = subprocess.PIPE )
+    # Wait until it's ignoring SIGTERM
+    handle.stdout.readline()
+    lsc._StopServerProcess( handle, 'test' )
+    assert_that( handle.poll(), equal_to( -9 ) )
+    handle.stdout.close()
