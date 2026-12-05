@@ -1129,7 +1129,8 @@ class SubcommandsTest( TestCase ):
                                       'com',
                                       'test',
                                       'Wibble.java' )
-        wibble_text = 'package com.test;{0}{0}public {1} Wibble {{{0}{0}}}{0}'
+        wibble_text = ( 'package com.test;{0}{0}/**{0} * Wibble{0} */{0}'
+                        'public {1} Wibble {{{0}{0}}}{0}' )
         filepath = PathToTestFile( 'simple_eclipse_project',
                                    'src',
                                    'com',
@@ -1185,7 +1186,8 @@ class SubcommandsTest( TestCase ):
               'kind': 'quickfix',
               'chunks': contains_exactly(
                 ChunkMatcher(
-                  'package com.test;\n\npublic record Wibble() {\n\n}\n',
+                  'package com.test;\n\n/**\n * Wibble\n */\n'
+                  'public record Wibble() {\n\n}\n',
                   LocationMatcher( wibble_path, 1, 1 ),
                   LocationMatcher( wibble_path, 1, 1 ) ),
               ),
