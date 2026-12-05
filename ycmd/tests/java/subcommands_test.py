@@ -1314,6 +1314,35 @@ class SubcommandsTest( TestCase ):
 
 
   @SharedYcmd
+  def test_Subcommands_FixIt_UsesEditorFormattingOptions( self, app ):
+    filepath = PathToTestFile( 'simple_eclipse_project',
+                               'src',
+                               'com',
+                               'test',
+                               'TestFactory.java' )
+
+    # jdt.ls asks for the formatting options via workspace/configuration, and
+    # we answer with the ones the editor sent with the request
+    fixits = has_entries( {
+      'fixits': has_item(
+        has_entries( {
+          'text': 'Generate toString()',
+          'chunks': contains_exactly(
+            ChunkMatcher( '\n\n  @Override\n  public String toString() {'
+                          '\n\treturn "TestFactory []";\n  }',
+                          LocationMatcher( filepath, 32, 4 ),
+                          LocationMatcher( filepath, 32, 4 ) ),
+          ),
+        } ),
+      )
+    } )
+
+    RunFixItTest( app, 'FixIts use the editor\'s formatting options',
+                  filepath, 27, 12, fixits,
+                  { 'options': { 'tab_size': 4, 'insert_spaces': False } } )
+
+
+  @SharedYcmd
   def test_Subcommands_FixIt_SingleDiag_MultiOption_Delete( self, app ):
     filepath = PathToTestFile( 'simple_eclipse_project',
                                'src',

@@ -27,6 +27,7 @@ from ycmd.tests.test_utils import BuildRequest, ErrorMatcher
 from ycmd.tests.java import setUpModule, tearDownModule # noqa
 from ycmd.tests.java import SharedYcmd
 from ycmd.completers.java import java_completer, hook
+from ycmd.completers.language_server import language_server_protocol as lsp
 from ycmd.completers.java.java_completer import NO_DOCUMENTATION_MESSAGE
 from ycmd.tests import IsolatedYcmd as IsolatedYcmdWithoutJava
 
@@ -94,6 +95,47 @@ class JavaCompleterTest( TestCase ):
                                                                 os.getcwd(),
                                                                 True ) ) )
     )
+
+
+  @SharedYcmd
+  def test_JavaCompleter_WorkspaceConfigurationResponse( self, app ):
+    completer = handlers._server_state.GetFiletypeCompleter( [ 'java' ] )
+
+    def Request( *sections ):
+      return { 'params': { 'items': [ { 'scopeUri': lsp.FilePathToUri(
+                                          os.path.abspath( '/foo.java' ) ),
+                                        'section': s } for s in sections ] } }
+
+    with patch.object( completer, '_settings', { 'ls': {} } ):
+      # Defaults, so that jdt.ls doesn't use tabs
+      assert_that( completer.WorkspaceConfigurationResponse(
+        Request( 'java.format.insertSpaces',
+                 'java.format.tabSize',
+                 'java.unknown' ) ),
+        equal_to( [ True, 4, None ] ) )
+
+    with patch.object( completer, '_settings', { 'ls': {
+      'java.format.tabSize': 2,
+      'java': { 'format': { 'insertSpaces': False }, 'other': 'x' }
+    } } ):
+      # Dotted or nested
+      assert_that( completer.WorkspaceConfigurationResponse(
+        Request( 'java.format.insertSpaces',
+                 'java.format.tabSize',
+                 'java.other' ) ),
+        equal_to( [ False, 2, 'x' ] ) )
+
+      # The editor's options for the file take precedence
+      with patch.object( completer,
+                         '_editor_formatting_options',
+                         { os.path.abspath( '/foo.java' ): {
+                           'tab_size': 3,
+                           'insert_spaces': True } } ):
+        assert_that( completer.WorkspaceConfigurationResponse(
+          Request( 'java.format.insertSpaces',
+                   'java.format.tabSize',
+                   'java.other' ) ),
+          equal_to( [ True, 3, 'x' ] ) )
 
 
   @SharedYcmd
