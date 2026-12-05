@@ -677,6 +677,13 @@ class LanguageServerConnection( threading.Thread ):
                             message )
 
 
+  def InjectNotification( self, message ):
+    """Queue |message| for delivery via the notification queue (i.e. to
+    PollForMessages) as if it had been received from the server. The
+    completer's HandleNotificationInPollThread is not called for it."""
+    self._AddNotificationToQueue( message )
+
+
   def _AddNotificationToQueue( self, message ):
     while True:
       try:
@@ -2137,23 +2144,25 @@ class LanguageServerCompleter( Completer ):
                       message[ 'error' ] )
       return
 
-    result = message[ 'result' ]
+    result = message.get( 'result' ) or {}
     new_result_id = result.get( 'resultId' )
+    is_full = result.get( 'kind' ) == 'full'
 
     with self._latest_diagnostics_mutex:
       if new_result_id is not None:
         self._pull_diagnostics_result_ids[ uri ] = new_result_id
-      if result[ 'kind' ] == 'full':
-        diagnostics = result[ 'items' ]
+      if is_full:
+        diagnostics = result.get( 'items' ) or []
         self._latest_diagnostics[ uri ] = diagnostics
 
-    if result[ 'kind' ] == 'full':
+    # For an 'unchanged' report, the diagnostics we already have are current.
+    if is_full:
       # Inject a synthetic publishDiagnostics notification so that
-      # PollForMessages delivers these diagnostics to YCM via the existing
-      # code path. Calling _AddNotificationToQueue directly (rather than
-      # going through _DispatchMessage) means HandleNotificationInPollThread
-      # won't fire, avoiding a double-store.
-      self.GetConnection()._AddNotificationToQueue( {
+      # PollForMessages delivers these diagnostics to the client via the
+      # existing code path. Injecting it (rather than going through
+      # _DispatchMessage) means HandleNotificationInPollThread won't fire,
+      # avoiding a double-store.
+      self.GetConnection().InjectNotification( {
         'method': 'textDocument/publishDiagnostics',
         'params': { 'uri': uri, 'diagnostics': diagnostics }
       } )

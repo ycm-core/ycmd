@@ -1224,6 +1224,116 @@ class LanguageServerCompleterTest( TestCase ):
 
 
   @IsolatedYcmd()
+  def test_LanguageServerCompleter_PullDiagnostics( self, app ):
+    completer = MockCompleter()
+    filepath = os.path.realpath( '/foo' )
+    uri = lsp.FilePathToUri( filepath )
+    request_data = RequestWrap( BuildRequest( line_num = 1,
+                                              column_num = 1,
+                                              filepath = filepath,
+                                              contents = 'line\n' ) )
+    connection = completer.GetConnection()
+
+    def Body( message ):
+      return lsp.Parse( message.split( b'\r\n\r\n', 1 )[ 1 ] )
+
+    diag = {
+      'range': {
+        'start': { 'line': 0, 'character': 0 },
+        'end': { 'line': 0, 'character': 4 }
+      },
+      'severity': 2,
+      'message': 'Pulled warning'
+    }
+    diags_matcher = contains_exactly( has_entries( {
+      'kind': 'WARNING',
+      'text': 'Pulled warning',
+      'location': LocationMatcher( filepath, 1, 1 ),
+    } ) )
+
+    with patch.object( completer, '_ServerIsInitialized', return_value = True ):
+      completer.OnFileReadyToParse( request_data )
+      completer._HandleInitializeInPollThread( {
+        'result': { 'capabilities': { 'diagnosticProvider': {
+          'interFileDependencies': False,
+          'workspaceDiagnostics': False,
+        } } }
+      } )
+
+      with patch.object( connection, 'GetResponseAsync' ) as get_response:
+        # First pull: no previous result id
+        completer.OnFileReadyToParse( request_data )
+        _, message, handler = get_response.call_args[ 0 ]
+        assert_that( Body( message ), has_entries( {
+          'method': 'textDocument/diagnostic',
+          'params': { 'textDocument': { 'uri': uri } }
+        } ) )
+
+        # A full report is delivered via the message poll...
+        handler( None, { 'result': { 'kind': 'full',
+                                     'resultId': '1',
+                                     'items': [ diag ] } } )
+        assert_that(
+          completer.PollForMessages( request_data ),
+          contains_exactly( has_entries( {
+            'diagnostics': diags_matcher,
+            'filepath': filepath
+          } ) )
+        )
+
+        # ... and is returned synchronously from subsequent parses, which send
+        # the previous result id.
+        assert_that( completer.OnFileReadyToParse( request_data ),
+                     diags_matcher )
+        _, message, handler = get_response.call_args[ 0 ]
+        assert_that( Body( message )[ 'params' ],
+                     has_entries( { 'previousResultId': '1' } ) )
+
+        # An unchanged report keeps the existing diagnostics, but updates the
+        # result id. Nothing is sent to the client.
+        handler( None, { 'result': { 'kind': 'unchanged', 'resultId': '2' } } )
+        assert connection._notifications.empty()
+        assert_that( completer.OnFileReadyToParse( request_data ),
+                     diags_matcher )
+        _, message, handler = get_response.call_args[ 0 ]
+        assert_that( Body( message )[ 'params' ],
+                     has_entries( { 'previousResultId': '2' } ) )
+
+        # Errors and aborted requests are ignored.
+        handler( None, { 'error': { 'code': -32603, 'message': 'oops' } } )
+        handler( None, None )
+        assert connection._notifications.empty()
+        assert_that( completer.OnFileReadyToParse( request_data ),
+                     diags_matcher )
+
+        # Closing the file forgets the result id.
+        completer._PurgeFileFromServer( filepath )
+        assert_that( completer._pull_diagnostics_result_ids,
+                     is_not( has_key( uri ) ) )
+
+
+  @IsolatedYcmd()
+  def test_LanguageServerCompleter_PullDiagnostics_NotSupported( self, app ):
+    completer = MockCompleter()
+    filepath = os.path.realpath( '/foo' )
+    request_data = RequestWrap( BuildRequest( line_num = 1,
+                                              column_num = 1,
+                                              filepath = filepath,
+                                              contents = 'line\n' ) )
+
+    with patch.object( completer, '_ServerIsInitialized', return_value = True ):
+      completer.OnFileReadyToParse( request_data )
+      completer._HandleInitializeInPollThread( {
+        'result': { 'capabilities': {} }
+      } )
+
+      with patch.object( completer.GetConnection(),
+                         'GetResponseAsync' ) as get_response:
+        completer.OnFileReadyToParse( request_data )
+        get_response.assert_not_called()
+
+
+  @IsolatedYcmd()
   def test_LanguageServerCompleter_Diagnostics_NoLimitToNumberOfDiagnostics(
       self, app ):
     completer = MockCompleter( { 'max_diagnostics_to_display': 0 } )
