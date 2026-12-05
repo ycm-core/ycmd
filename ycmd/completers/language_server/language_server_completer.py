@@ -1717,6 +1717,7 @@ class LanguageServerCompleter( Completer ):
         GetFileLines( request_data, current_file )[ current_line_lsp ],
         request_data[ 'column_codepoint' ] ) - 1
     minimum_distance = None
+    nearest = None
 
     message = 'No diagnostics for current line.'
     for diagnostic in diagnostics:
@@ -1727,18 +1728,27 @@ class LanguageServerCompleter( Completer ):
       point = { 'line': current_line_lsp, 'character': current_column }
       distance = _DistanceOfPointToRange( point, diagnostic[ 'range' ] )
       if minimum_distance is None or distance < minimum_distance:
-        message = diagnostic[ 'message' ]
-        try:
-          code = diagnostic[ 'code' ]
-          message += f' [{ code }]' # noqa
-        except KeyError:
-          pass
-
+        nearest = diagnostic
         if distance == 0:
           break
         minimum_distance = distance
 
+    if nearest is not None:
+      message = self.BuildDetailedDiagnostic( nearest )
     return responses.BuildDisplayMessageResponse( message )
+
+
+  def BuildDetailedDiagnostic( self, diagnostic ):
+    """Returns the text to display for the LSP |diagnostic| in response to
+    the detailed diagnostic request. Completers may override this to use
+    server-specific information."""
+    message = diagnostic[ 'message' ]
+    try:
+      code = diagnostic[ 'code' ]
+      message += f' [{ code }]' # noqa
+    except KeyError:
+      pass
+    return message
 
 
   @abc.abstractmethod

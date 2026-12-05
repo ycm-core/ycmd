@@ -91,7 +91,8 @@ class RustCompleter( language_server_completer.LanguageServerCompleter ):
 
 
   def _Reset( self ):
-    self._server_progress = 'Not started'
+    self._server_progress = 'starting'
+    self._server_ready = False
     # Directory -> cargo workspace root (or None), until the server restarts
     self._cargo_workspace_roots = {}
     super()._Reset()
@@ -203,8 +204,10 @@ class RustCompleter( language_server_completer.LanguageServerCompleter ):
 
 
   def ServerIsReady( self ):
-    return ( super().ServerIsReady() and
-             self._server_progress in [ 'invalid', 'ready' ] )
+    # Only ready once rust-analyzer has finished loading the workspace (or
+    # failed to). Until then, requests (e.g. completions) can return incomplete
+    # results which aren't marked as such, and so would be cached.
+    return super().ServerIsReady() and self._server_ready
 
 
   def SupportedFiletypes( self ):
@@ -228,16 +231,20 @@ class RustCompleter( language_server_completer.LanguageServerCompleter ):
   def HandleNotificationInPollThread( self, notification ):
     if notification[ 'method' ] == 'experimental/serverStatus':
       params = notification[ 'params' ]
-      # NOTE: status == 'warning' not handled.
+      # Report health (ok/warning/error), whether it's still loading, and any
+      # message, e.g. "ok - loading" or "error - <why it can't load>".
+      self._server_progress = params[ 'health' ]
       if params[ 'quiescent' ]:
-        if params[ 'health' ] == 'error':
-          self._server_progress = 'invalid'
-        else:
-          self._server_progress = 'ready'
+        self._server_ready = True
+      else:
+        self._server_progress += ' - loading'
+      if params.get( 'message' ):
+        self._server_progress += ' - ' + params[ 'message' ]
     if notification[ 'method' ] == 'window/showMessage':
       if ( notification[ 'params' ][ 'message' ] ==
            'rust-analyzer failed to discover workspace' ):
-        self._server_progress = 'invalid'
+        self._server_progress = 'error'
+        self._server_ready = True
 
     super().HandleNotificationInPollThread( notification )
 
@@ -296,6 +303,16 @@ class RustCompleter( language_server_completer.LanguageServerCompleter ):
     # highlight it (including the fenced rust code blocks).
     return responses.BuildDetailedInfoResponse( hover_response[ 'value' ],
                                                 filetype = 'markdown' )
+
+
+  def BuildDetailedDiagnostic( self, diagnostic ):
+    # For diagnostics from cargo check, rust-analyzer supplies rustc's full
+    # rendered output (including notes, help and source snippets) in
+    # data.rendered, which is much more useful than the summary message.
+    rendered = ( diagnostic.get( 'data' ) or {} ).get( 'rendered' )
+    if rendered:
+      return rendered
+    return super().BuildDetailedDiagnostic( diagnostic )
 
 
   def ExtraCapabilities( self ):
