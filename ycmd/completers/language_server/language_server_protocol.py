@@ -313,6 +313,9 @@ def Initialize( request_id,
       'didChangeWatchedFiles': {
         'dynamicRegistration': True
       },
+      'diagnostics': {
+        'refreshSupport': False
+      },
       'workspaceEdit': { 'documentChanges': True, },
       'symbol': {
         'symbolKind': {
@@ -398,6 +401,10 @@ def Initialize( request_id,
       },
       'synchronization': {
         'didSave': True
+      },
+      'diagnostic': {
+        'dynamicRegistration': False,
+        'relatedDocumentSupport': False
       },
       'inlay_hint': {
       }
