@@ -213,9 +213,6 @@ def BuildYcmdLibs( args ):
 
 def UnittestValgrind( parsed_args, extra_unittest_args ):
   unittest_args = BASE_UNITTEST_ARGS
-  if parsed_args.quiet:
-    unittest_args.append( '-q' )
-
   if extra_unittest_args:
     unittest_args.extend( extra_unittest_args )
   else:
@@ -256,9 +253,6 @@ def UnittestTests( parsed_args, extra_unittest_args ):
 
   if not prefer_regular:
     unittest_args += [ '-p', '*_test.py' ]
-
-  if parsed_args.quiet:
-    unittest_args.append( '-q' )
 
   if extra_unittest_args:
     unittest_args.extend( extra_unittest_args )
