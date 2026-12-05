@@ -600,9 +600,16 @@ class LanguageServerConnection( threading.Thread ):
               watcher[ 'globPattern' ][ 'baseUri' ],
               watcher[ 'globPattern' ][ 'pattern' ]
             )
-          if isinstance( base, dict ):
-            # WorkspaceFolder
-            base = base[ 'uri' ]
+            if isinstance( base, dict ):
+              # WorkspaceFolder
+              base = base[ 'uri' ]
+            # RelativePattern bases are URIs, not paths
+            try:
+              base = lsp.UriToFilePath( base )
+            except lsp.InvalidUriException:
+              LOGGER.debug( 'Ignoring file watcher with invalid base URI %s',
+                            base )
+              continue
 
           pattern = os.path.join( base, pattern )
           if os.path.isdir( pattern ):
@@ -610,14 +617,15 @@ class LanguageServerConnection( threading.Thread ):
           globs.append( pattern )
         # A re-registration with the same id replaces the previous one
         # (otherwise we leak an observer per registration and process every
-        # file event once for each of them).
-        self._CancelWatchdogThreads( reg[ 'id' ] )
+        # file event once for each of them). The id is mandatory, but be
+        # lenient, as we were before.
+        self._CancelWatchdogThreads( reg.get( 'id' ) )
         observer = Observer()
         observer.schedule( self._watchdog_factory( globs ),
                            self._project_directory,
                            recursive = True )
         observer.start()
-        self._observers[ reg[ 'id' ] ] = observer
+        self._observers[ reg.get( 'id' ) ] = observer
     self.SendResponse( lsp.Void( request ) )
 
 
@@ -637,7 +645,7 @@ class LanguageServerConnection( threading.Thread ):
       elif method == 'client/unregisterCapability':
         for reg in request[ 'params' ][ 'unregisterations' ]:
           if reg[ 'method' ] == 'workspace/didChangeWatchedFiles':
-            self._CancelWatchdogThreads( reg[ 'id' ] )
+            self._CancelWatchdogThreads( reg.get( 'id' ) )
         self.SendResponse( lsp.Void( request ) )
       elif method == 'workspace/workspaceFolders':
         self.SendResponse(
@@ -3709,8 +3717,31 @@ def _ExpandBraces( pattern ):
                                           pattern[ match.end() : ] ) ]
 
 
+def _NormaliseSeparators( path ):
+  """Watchdog paths (and patterns built with os.path.join) use the native
+  separator, but LSP globs always use '/'. Match on '/' everywhere."""
+  if os.sep != '/':
+    path = path.replace( os.sep, '/' )
+  if os.altsep and os.altsep != '/':
+    path = path.replace( os.altsep, '/' )
+  return path
+
+
+def _CharacterClassEnd( glob, start ):
+  """Returns the index of the ']' closing the character class opened at
+  glob[ start ], or None if it isn't closed (in which case the '[' is a
+  literal). As with fnmatch, a ']' immediately after '[' or '[!' is a literal
+  member of the class."""
+  i = start + 1
+  if i < len( glob ) and glob[ i ] == '!':
+    i += 1
+  end = glob.find( ']', i + 1 )
+  return None if end < 0 else end
+
+
 def _GlobToRegex( glob ):
-  """Translates an LSP glob (supporting *, ?, ** and {a,b}) to a regex."""
+  """Translates an LSP glob (supporting *, ?, **, [a-z], [!a-z] and {a,b},
+  after brace expansion) to a regex."""
   out = []
   i = 0
   while i < len( glob ):
@@ -3726,6 +3757,15 @@ def _GlobToRegex( glob ):
     elif glob[ i ] == '?':
       out.append( '[^/]' )
       i += 1
+    elif glob[ i ] == '[' and _CharacterClassEnd( glob, i ) is not None:
+      end = _CharacterClassEnd( glob, i )
+      body = glob[ i + 1 : end ]
+      negate = body.startswith( '!' )
+      if negate:
+        body = body[ 1 : ]
+      body = body.replace( '\\', '\\\\' ).replace( '^', '\\^' )
+      out.append( ( '[^/' if negate else '[' ) + body + ']' )
+      i = end + 1
     else:
       out.append( re.escape( glob[ i ] ) )
       i += 1
@@ -3738,18 +3778,24 @@ class WatchdogHandler( FileSystemEventHandler ):
     self._server = server
     # The server can register hundreds of globs. We match them all with a
     # single regex rather than testing each one for every file event.
+    #
+    # Matching is case-insensitive and separator-agnostic, as it was when we
+    # used watchdog's PatternMatchingEventHandler.
     regexes = [ _GlobToRegex( expanded )
                 for pattern in patterns
-                for expanded in _ExpandBraces( pattern ) ]
+                for expanded in _ExpandBraces(
+                  _NormaliseSeparators( pattern ) ) ]
     self._matcher = re.compile(
-      '(?:' + '|'.join( regexes ) + ')\\Z' if regexes else r'(?!)' ).match
+      '(?:' + '|'.join( regexes ) + ')\\Z' if regexes else r'(?!)',
+      re.IGNORECASE ).match
 
 
   def dispatch( self, event ):
     paths = [ event.src_path ]
     if getattr( event, 'dest_path', None ):
       paths.append( event.dest_path )
-    if any( self._matcher( os.fsdecode( p ) ) for p in paths ):
+    if any( self._matcher( _NormaliseSeparators( os.fsdecode( p ) ) )
+            for p in paths ):
       super().dispatch( event )
 
 
