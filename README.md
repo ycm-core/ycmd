@@ -258,8 +258,9 @@ determine the set of options for a server, consult the server's documentation or
 A `config_sections` object is a dictionary whose keys are "sections" and values
 are pieces of settings (usually found in the `ls` object) corresponding to
 those sections. This is even more underspecified and requires trial and error
-to make it work. It is optional and only useful if you explicitly enable
-`workspace/configuration` support.
+to make it work. It is optional: ycmd always advertises `workspace/configuration`
+support, and uses `config_sections` to answer the server's requests, replying
+`null` for any section that isn't listed.
 
 Example of LSP configuration:
 ```python
@@ -285,8 +286,8 @@ wouldn't usually know about. The value is a list of dictionaries containing:
 - `filetypes`: list of supported filetypes.
 - `project_root_files`: Tells ycmd which files indicate project root.
 - `capabilities`: Overrides the default LSP capabilities of ycmd.
-  - If you enable `workspace/configuration` support, check the extra conf
-    details, relevant to LSP servers.
+  - `workspace/configuration` requests are answered using `config_sections`;
+    see the extra conf details, relevant to LSP servers.
 - `additional_workspace_dirs`: Specifies statically known workspaces that should
   be open on LSP server startup.
 - `triggerCharacters`: Override the LSP server's trigger characters for

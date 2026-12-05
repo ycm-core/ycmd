@@ -680,7 +680,6 @@ class GenericCompleterTest( TestCase ):
     'language_server':
       [ { 'name': 'foo',
           'filetypes': [ 'foo' ],
-          'capabilities': { 'workspace': { 'configuration': True } },
           'cmdline': [ 'node', PATH_TO_GENERIC_COMPLETER, '--stdio' ] } ] } )
   def test_GenericLSPCompleter_SingleDiagnostics( self, app ):
     request = BuildRequest( filepath = TEST_FILE,

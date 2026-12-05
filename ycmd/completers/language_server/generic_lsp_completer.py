@@ -120,10 +120,9 @@ class GenericLSPCompleter( language_server_completer.LanguageServerCompleter ):
 
 
   def WorkspaceConfigurationResponse( self, request ):
-    if self._capabilities.get( 'workspace', {} ).get( 'configuration' ):
-      sections_to_config_map = self._settings.get( 'config_sections', {} )
-      return [ sections_to_config_map.get( item.get( 'section', '' ) )
-               for item in request[ 'params' ][ 'items' ] ]
+    sections_to_config_map = self._settings.get( 'config_sections', {} )
+    return [ sections_to_config_map.get( item.get( 'section', '' ) )
+             for item in request[ 'params' ][ 'items' ] ]
 
 
   def GetTriggerCharacters( self, server_trigger_characters ):

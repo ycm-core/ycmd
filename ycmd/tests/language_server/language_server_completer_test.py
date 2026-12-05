@@ -737,21 +737,22 @@ class LanguageServerCompleterTest( TestCase ):
 
 
   @IsolatedYcmd()
-  def test_LanguageServerCompleter_RejectWorkspaceConfigurationRequest(
+  def test_LanguageServerCompleter_WorkspaceConfigurationRequest_NullDefault(
       self, app ):
     completer = MockCompleter()
-    notification = {
+    request = {
       'jsonrpc': '2.0',
       'method': 'workspace/configuration',
       'id': 1234,
       'params': {
-        'items': [ { 'section': 'whatever' } ]
+        'items': [ { 'section': 'whatever' }, { 'section': 'other' } ]
       }
     }
     with patch( 'ycmd.completers.language_server.'
-                'language_server_protocol.Reject' ) as reject:
-      completer.GetConnection()._DispatchMessage( notification )
-      reject.assert_called_with( notification, lsp.Errors.MethodNotFound )
+                'language_server_protocol.Accept' ) as accept:
+      completer.GetConnection()._DispatchMessage( request )
+      # One null per requested item, per the LSP spec
+      accept.assert_called_with( request, [ None, None ] )
 
 
   @IsolatedYcmd()

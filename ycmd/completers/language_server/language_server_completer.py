@@ -1728,8 +1728,9 @@ class LanguageServerCompleter( Completer ):
 
   def WorkspaceConfigurationResponse( self, request ):
     """If the concrete completer wants to respond to workspace/configuration
-       requests, it should override this method."""
-    return None
+       requests, it should override this method. The default implementation
+       returns null for each requested item, per the LSP spec."""
+    return [ None for item in request[ 'params' ][ 'items' ] ]
 
 
   def ExtraCapabilities( self ):
