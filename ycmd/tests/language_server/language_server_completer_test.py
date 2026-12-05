@@ -845,6 +845,65 @@ class LanguageServerCompleterTest( TestCase ):
 
 
   @IsolatedYcmd()
+  def test_LanguageServerCompleter_GetCompletions_NullItemsNoError( self, app ):
+    completer = MockCompleter()
+    request_data = RequestWrap( BuildRequest() )
+    # Illegal per the protocol, but some servers do it.
+    complete_response = { 'result': { 'isIncomplete': False, 'items': None } }
+    with patch.object( completer, '_is_completion_provider', True ):
+      with patch.object( completer.GetConnection(),
+                         'GetResponse',
+                         side_effect = [ complete_response ] ):
+        assert_that(
+          completer.ComputeCandidatesInner( request_data, 1 ),
+          contains_exactly(
+            empty(),
+            False
+          )
+        )
+
+
+  @IsolatedYcmd()
+  def test_LanguageServerCompleter_GetCompletions_InsertReplaceEditIgnored(
+      self, app ):
+    completer = MockCompleter()
+    request_data = RequestWrap( BuildRequest() )
+
+    # We don't advertise insertReplaceSupport, but some servers send an
+    # InsertReplaceEdit anyway. We fall back to the insertText.
+    edit_range = {
+      'start': { 'line': 0, 'character': 0 },
+      'end': { 'line': 0, 'character': 0 },
+    }
+    completion_response = { 'result': [ {
+      'label': 'test',
+      'insertText': 'testing',
+      'textEdit': {
+        'newText': 'not_this',
+        'insert': edit_range,
+        'replace': edit_range,
+      }
+    } ] }
+
+    resolve_responses = [
+      { 'result': { 'label': 'test' } },
+    ]
+
+    with patch.object( completer, '_is_completion_provider', True ):
+      with patch.object( completer.GetConnection(),
+                         'GetResponse',
+                         side_effect = [ completion_response ] +
+                                       resolve_responses ):
+        assert_that(
+          completer.ComputeCandidatesInner( request_data, 1 ),
+          contains_exactly(
+            has_items( has_entries( { 'insertion_text': 'testing' } ) ),
+            False
+          )
+        )
+
+
+  @IsolatedYcmd()
   def test_LanguageServerCompleter_GetCompletions_CompleteOnStartColumn(
       self, app ):
     completer = MockCompleter()
