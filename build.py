@@ -469,7 +469,8 @@ def ParseArguments():
   parser.add_argument( '--no-clang-completer',
                        action = 'store_true',
                        help = 'Disable C-family semantic completion engine '
-                              'through libclang.' )
+                              'through libclang. Useful with --all, e.g. if '
+                              'you only use clangd.' )
   parser.add_argument( '--clangd-completer', action = 'store_true',
                        help = 'Enable C-family semantic completion engine '
                               'through clangd lsp server.(EXPERIMENTAL)' )
@@ -609,6 +610,10 @@ def ParseArguments():
   if args.no_clang_completer and args.clang_completer:
     raise InstallationFailed(
       'ERROR: you can\'t pass both --clang-completer and --no-clang-completer' )
+
+  if args.no_clang_completer and args.system_libclang:
+    raise InstallationFailed(
+      'ERROR: you can\'t pass both --system-libclang and --no-clang-completer' )
   return args
 
 
