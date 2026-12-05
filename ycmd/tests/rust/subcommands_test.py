@@ -364,11 +364,21 @@ class SubcommandsTest( TestCase ):
       },
       'expect': {
         'response': requests.codes.ok,
-        'data': has_entry( 'detailed_info',
+        'data': has_entries( {
+          'detailed_info': '\n'
+                           '```rust\n'
                            'common::test\n'
+                           '```\n'
+                           '\n'
+                           '```rust\n'
                            'pub fn create_universe()\n'
+                           '```\n'
+                           '\n'
                            '---\n'
-                           'Be careful when using that function' ),
+                           '\n'
+                           'Be careful when using that function',
+          'filetype': 'markdown'
+        } ),
       }
     } )
 

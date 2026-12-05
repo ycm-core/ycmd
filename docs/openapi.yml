@@ -415,7 +415,15 @@ definitions:
         description: |-
           If present, this is a *detailed information* response and
           the value of this property is the multi-line information
-          to display as unformatted plain text.
+          to display. Unless `filetype` is present, this is unformatted
+          plain text.
+      filetype:
+        type: string
+        description: |-
+          Optional, only present for *detailed information* responses. If
+          present, the `detailed_info` is in this format (for example
+          `markdown`), and clients may use it to highlight the text. Clients
+          which don't support the format should display the text as-is.
       filepath:
         type: string
         description: |-

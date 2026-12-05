@@ -102,12 +102,17 @@ def BuildDisplayMessageResponse( text ):
   }
 
 
-def BuildDetailedInfoResponse( text ):
+def BuildDetailedInfoResponse( text, filetype = None ):
   """ Returns the response object for displaying detailed information about
-  types and usage, such as within a preview window"""
-  return {
+  types and usage, such as within a preview window. If |filetype| is supplied
+  (e.g. 'markdown'), |text| is in that format, and clients may use it to
+  highlight the text."""
+  response = {
     'detailed_info': text
   }
+  if filetype is not None:
+    response[ 'filetype' ] = filetype
+  return response
 
 
 def BuildCompletionData( insertion_text,
