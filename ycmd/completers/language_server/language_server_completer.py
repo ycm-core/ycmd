@@ -45,6 +45,9 @@ NO_HOVER_INFORMATION = 'No hover information.'
 REQUEST_TIMEOUT_COMPLETION = 5
 REQUEST_TIMEOUT_INITIALISE = 30
 REQUEST_TIMEOUT_COMMAND    = 30
+# How long to wait for the server process to exit after asking it to (and then
+# after terminating it) before forcibly stopping it.
+SERVER_EXIT_TIMEOUT        = 5
 CONNECTION_TIMEOUT         = 5
 
 # Size of the notification ring buffer
@@ -1207,9 +1210,9 @@ class LanguageServerCompleter( Completer ):
       # ensure that isn't blocked, we close all of our connections and wait
       # for the process to exit.
       #
-      # If, after a small delay, the server has not shut down we do NOT kill
-      # it; we expect that it will shut itself down eventually. This is
-      # predominantly due to strange process behaviour on Windows.
+      # If, after a small delay, the server has not exited, we terminate it,
+      # and failing that, kill it. Some servers (notably jdt.ls) can hang while
+      # shutting down, and otherwise we'd leave them running forever.
 
       # NOTE: While waiting for the connection to close, we must _not_ hold any
       # locks (in fact, we must not hold locks that might be needed when
@@ -1229,14 +1232,11 @@ class LanguageServerCompleter( Completer ):
             stream.close()
 
         with self._server_info_mutex:
-          utils.WaitUntilProcessIsTerminated( self._server_handle,
-                                              timeout = 30 )
+          _StopServerProcess( self._server_handle, self.GetServerName() )
 
         LOGGER.info( '%s stopped', self.GetServerName() )
     except Exception:
       LOGGER.exception( 'Error while stopping %s', self.GetServerName() )
-      # We leave the process running. Hopefully it will eventually die of its
-      # own accord.
 
     with self._server_info_mutex:
       # Tidy up our internal state, even if the completer server didn't close
@@ -3800,6 +3800,37 @@ def TextEditToChunks( request_data, uri, text_edit ):
                                        change[ 'range' ] ) )
     for change in text_edit
   ]
+
+
+def _StopServerProcess( handle, server_name ):
+  """Waits for the server process |handle| to exit, having asked it to. If it
+  doesn't exit within SERVER_EXIT_TIMEOUT, terminate it, and if it still
+  doesn't exit, kill it. Raises RuntimeError if even that fails."""
+  try:
+    utils.WaitUntilProcessIsTerminated( handle, timeout = SERVER_EXIT_TIMEOUT )
+    return
+  except RuntimeError:
+    pass
+
+  for action, stop in ( ( 'terminating', handle.terminate ),
+                        ( 'killing', handle.kill ) ):
+    LOGGER.warning( '%s (PID %s) did not exit; %s it',
+                    server_name,
+                    handle.pid,
+                    action )
+    try:
+      stop()
+    except OSError:
+      # It exited in the meantime
+      pass
+    try:
+      utils.WaitUntilProcessIsTerminated( handle,
+                                          timeout = SERVER_EXIT_TIMEOUT )
+      return
+    except RuntimeError:
+      pass
+
+  raise RuntimeError( f'Unable to stop { server_name }, PID { handle.pid }' )
 
 
 def WorkspaceEditToFixIt( request_data,
