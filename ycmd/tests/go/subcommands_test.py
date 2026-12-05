@@ -19,6 +19,7 @@ from hamcrest import ( assert_that,
                        contains_exactly,
                        contains_inanyorder,
                        empty,
+                       ends_with,
                        equal_to,
                        has_entries,
                        has_entry,
@@ -31,6 +32,8 @@ import os
 import requests
 
 from ycmd import handlers
+from ycmd.completers.language_server.language_server_completer import (
+  ResponseFailedException )
 from ycmd.tests.go import setUpModule, tearDownModule # noqa
 from ycmd.tests.go import ( PathToTestFile,
                             SharedYcmd,
@@ -433,10 +436,29 @@ class SubcommandsTest( TestCase ):
       { 'req': ( os.path.join( 'unicode', 'unicode.go' ), 13, 5 ),
         'res': ( os.path.join( 'unicode', 'unicode.go' ), 3, 6 ) },
       # Fails
-      { 'req': ( os.path.join( 'unicode', 'unicode.go' ), 11, 7 ),
+      { 'req': ( os.path.join( 'unicode', 'unicode.go' ), 2, 1 ),
         'res': 'Cannot jump to location' } ]:
       with self.subTest( test = test ):
         RunGoToTest( app, 'GoToType', test )
+
+    # A builtin type is in the Go installation's builtin.go
+    filepath = PathToTestFile( 'unicode', 'unicode.go' )
+    RunTest( app, {
+      'description': 'GoToType for a builtin type',
+      'request': {
+        'command': 'GoToType',
+        'line_num': 11,
+        'column_num': 7,
+        'filepath': filepath,
+      },
+      'expect': {
+        'response': requests.codes.ok,
+        'data': has_entries( {
+          'filepath': ends_with( os.path.join( 'builtin', 'builtin.go' ) ),
+          'description': 'type int int',
+        } )
+      }
+    } )
 
 
   @SharedYcmd
@@ -669,8 +691,9 @@ class SubcommandsTest( TestCase ):
     request = {
       'completer_target' : 'filetype_default',
       'command': 'CallHierarchy',
-      'line_num'         : 2,
-      'column_num'       : 1,
+      # The variable x, which isn't callable
+      'line_num'         : 10,
+      'column_num'       : 9,
       'filepath'         : filepath,
       'filetype'         : 'go'
     }
@@ -678,6 +701,8 @@ class SubcommandsTest( TestCase ):
              'route': '/run_completer_command',
              'expect': {
                'response': requests.codes.server_error,
+               # gopls says why, rather than returning no hierarchy
                'data': ErrorMatcher(
-                   RuntimeError, 'No call hierarchy found.' ) } }
+                   ResponseFailedException,
+                   'Request failed: 0: x is not a function' ) } }
     RunTest( app, test )
