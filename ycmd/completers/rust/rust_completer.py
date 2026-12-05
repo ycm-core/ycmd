@@ -21,6 +21,7 @@ from subprocess import PIPE
 
 from ycmd import responses, utils
 from ycmd.completers.language_server import language_server_completer
+from ycmd.completers.language_server import language_server_protocol as lsp
 from ycmd.utils import LOGGER, re
 
 
@@ -218,6 +219,61 @@ class RustCompleter( language_server_completer.LanguageServerCompleter ):
                         'serverStatusNotification': True },
       'workspace': { 'configuration': True }
     }
+
+
+  def GetCustomSubcommands( self ):
+    return {
+      'ExpandMacro': (
+        lambda self, request_data, args: self._ExpandMacro( request_data )
+      ),
+      'RebuildProcMacros': (
+        lambda self, request_data, args: self._RebuildProcMacros( request_data )
+      ),
+    }
+
+
+  def _ExpandMacro( self, request_data ):
+    if not self.ServerIsReady():
+      raise RuntimeError( 'Server is initializing. Please wait.' )
+
+    self._UpdateServerWithFileContents( request_data )
+
+    request_id = self.GetConnection().NextRequestId()
+    message = lsp.BuildRequest( request_id, 'rust-analyzer/expandMacro', {
+      'textDocument': lsp.TextDocumentIdentifier( request_data ),
+      'position': lsp.Position( request_data[ 'line_num' ],
+                                request_data[ 'line_value' ],
+                                request_data[ 'column_codepoint' ] ),
+    } )
+    response = self.GetConnection().GetResponse(
+      request_id,
+      message,
+      language_server_completer.REQUEST_TIMEOUT_COMMAND )[ 'result' ]
+
+    if not response:
+      raise RuntimeError( 'No macro expansion available.' )
+
+    # Same format as rust-analyzer's VS Code extension, so that it's valid Rust
+    return responses.BuildDetailedInfoResponse(
+      f'// Recursive expansion of { response[ "name" ] } macro\n'
+      f'// { "=" * ( len( response[ "name" ] ) + 32 ) }\n'
+      f'\n'
+      f'{ response[ "expansion" ] }' )
+
+
+  def _RebuildProcMacros( self, request_data ):
+    if not self.ServerIsReady():
+      raise RuntimeError( 'Server is initializing. Please wait.' )
+
+    request_id = self.GetConnection().NextRequestId()
+    message = lsp.BuildRequest( request_id,
+                                'rust-analyzer/rebuildProcMacros',
+                                None )
+    self.GetConnection().GetResponse(
+      request_id,
+      message,
+      language_server_completer.REQUEST_TIMEOUT_COMMAND )
+    return responses.BuildDisplayMessageResponse( 'Rebuilt proc macros' )
 
 
   def WorkspaceConfigurationResponse( self, request ):

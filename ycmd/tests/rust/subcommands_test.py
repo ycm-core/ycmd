@@ -15,7 +15,9 @@
 # You should have received a copy of the GNU General Public License
 # along with ycmd.  If not, see <http://www.gnu.org/licenses/>.
 
-from hamcrest import ( assert_that,
+from hamcrest import ( all_of,
+                       assert_that,
+                       contains_string,
                        has_item,
                        contains_exactly,
                        contains_inanyorder,
@@ -23,7 +25,8 @@ from hamcrest import ( assert_that,
                        equal_to,
                        has_entries,
                        has_entry,
-                       matches_regexp )
+                       matches_regexp,
+                       starts_with )
 from unittest.mock import patch
 from unittest import TestCase
 from pprint import pformat
@@ -190,7 +193,8 @@ class SubcommandsTest( TestCase ):
     subcommands_data = BuildRequest( completer_target = 'rust' )
 
     assert_that( app.post_json( '/defined_subcommands', subcommands_data ).json,
-                 contains_inanyorder( 'FixIt',
+                 contains_inanyorder( 'ExpandMacro',
+                                      'FixIt',
                                       'Format',
                                       'GetDoc',
                                       'GetType',
@@ -206,6 +210,7 @@ class SubcommandsTest( TestCase ):
                                       'GoToType',
                                       'CallHierarchy',
                                       'ResolveCallHierarchyItem',
+                                      'RebuildProcMacros',
                                       'RefactorRename',
                                       'RestartServer' ) )
 
@@ -245,6 +250,8 @@ class SubcommandsTest( TestCase ):
     Test( app, 'GoToReferences', [] )
     Test( app, 'CallHierarchy', [] )
     Test( app, 'RefactorRename', [ 'test' ] )
+    Test( app, 'ExpandMacro', [] )
+    Test( app, 'RebuildProcMacros', [] )
 
 
   @WithRetry()
@@ -590,6 +597,66 @@ class SubcommandsTest( TestCase ):
             } )
           },
         } )
+
+
+  @WithRetry()
+  @IsolatedYcmd()
+  def test_Subcommands_ExpandMacro( self, app ):
+    filepath = PathToTestFile( 'macro', 'src', 'main.rs' )
+    StartRustCompleterServerInDirectory( app, filepath )
+
+    # On the mock! invocation
+    RunTest( app, {
+      'description': 'ExpandMacro expands the macro under the cursor',
+      'request': {
+        'command': 'ExpandMacro',
+        'line_num': 14,
+        'column_num': 9,
+        'filepath': filepath,
+      },
+      'expect': {
+        'response': requests.codes.ok,
+        'data': has_entry( 'detailed_info', all_of(
+          starts_with( '// Recursive expansion of mock! macro\n' ),
+          contains_string( 'MockFooStruct' ) ) ),
+      }
+    } )
+
+    # Not on a macro
+    RunTest( app, {
+      'description': 'ExpandMacro reports when there is no macro',
+      'request': {
+        'command': 'ExpandMacro',
+        'line_num': 5,
+        'column_num': 4,
+        'filepath': filepath,
+      },
+      'expect': {
+        'response': requests.codes.internal_server_error,
+        'data': ErrorMatcher( RuntimeError, 'No macro expansion available.' ),
+      }
+    } )
+
+
+  @WithRetry()
+  @IsolatedYcmd()
+  def test_Subcommands_RebuildProcMacros( self, app ):
+    filepath = PathToTestFile( 'macro', 'src', 'main.rs' )
+    StartRustCompleterServerInDirectory( app, filepath )
+
+    RunTest( app, {
+      'description': 'RebuildProcMacros succeeds',
+      'request': {
+        'command': 'RebuildProcMacros',
+        'line_num': 1,
+        'column_num': 1,
+        'filepath': filepath,
+      },
+      'expect': {
+        'response': requests.codes.ok,
+        'data': has_entry( 'message', 'Rebuilt proc macros' ),
+      }
+    } )
 
 
   @IsolatedYcmd()
