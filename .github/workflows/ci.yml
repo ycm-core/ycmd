@@ -100,6 +100,13 @@ jobs:
       run: |
         sudo apt-get update
         sudo apt-get install mono-complete
+    - name: Install mono (macOS)
+      # The macos-14 images came with mono; the macos-15 ones don't. The
+      # formula only has bottles for newer macOS, so use the cask.
+      if: runner.os == 'macOS' && matrix.benchmark == false
+      run: |
+        brew install --cask mono-mdk
+        echo /Library/Frameworks/Mono.framework/Versions/Current/Commands >> $GITHUB_PATH
     - name: Install GCC
       if: runner.os == 'Linux' && matrix.compiler != 'clang'
       run: |
