@@ -17,7 +17,9 @@
 
 import logging
 import os
+import subprocess
 from subprocess import PIPE
+from pathlib import Path
 
 from ycmd import responses, utils
 from ycmd.completers.language_server import language_server_completer
@@ -33,6 +35,8 @@ RUSTC_EXECUTABLE = utils.FindExecutable( os.path.join( RA_BIN_DIR, 'rustc' ) )
 RA_EXECUTABLE = utils.FindExecutable( os.path.join(
     RA_BIN_DIR, 'rust-analyzer' ) )
 RA_VERSION_REGEX = re.compile( r'^rust-analyzer (?P<version>.*)$' )
+# cargo locate-project only reads manifests, so this is generous
+CARGO_LOCATE_PROJECT_TIMEOUT = 5
 
 
 def _GetCommandOutput( command ):
@@ -81,10 +85,15 @@ class RustCompleter( language_server_completer.LanguageServerCompleter ):
       self._rust_root = os.path.dirname( os.path.dirname( RA_EXECUTABLE ) )
     self._ra_path = utils.FindExecutable(
         os.path.join( self._rust_root, 'bin', 'rust-analyzer' ) )
+    self._cargo_path = ( utils.FindExecutable(
+                           os.path.join( self._rust_root, 'bin', 'cargo' ) ) or
+                         utils.FindExecutable( 'cargo' ) )
 
 
   def _Reset( self ):
     self._server_progress = 'Not started'
+    # Directory -> cargo workspace root (or None), until the server restarts
+    self._cargo_workspace_roots = {}
     super()._Reset()
 
 
@@ -106,12 +115,91 @@ class RustCompleter( language_server_completer.LanguageServerCompleter ):
     return env
 
 
-  def GetProjectRootFiles( self ):
-    # Without LSP workspaces support, RA relies on the rootUri to detect a
-    # project.
-    # TODO: add support for LSP workspaces to allow users to change project
-    # without having to restart RA.
-    return [ 'Cargo.toml' ]
+  def GetWorkspaceForFilepath( self, filepath, strict = False ):
+    # For every unique workspace, rust analyzer launches a nuclear
+    # weapon^h^h^h^h new server and indexes the internet. Try to minimise the
+    # number of such launches.
+
+    # If filepath is a subdirectory of the manually-specified project root, use
+    # the project root
+    if 'project_directory' in self._settings:
+      project_root = utils.AbsolutePath( self._settings[ 'project_directory' ],
+                                         self._extra_conf_dir )
+
+      prp = Path( project_root )
+      for parent in Path( filepath ).absolute().parents:
+        if parent == prp:
+          return project_root
+
+    # Otherwise, we might not have one configured, or it's a totally different
+    # project. Ask cargo, which knows about [workspace] members, excludes, etc.
+    if candidate := self._CargoWorkspaceRoot( os.path.dirname( filepath ) ):
+      return candidate
+
+    # If cargo can't tell us (e.g. it's not installed, or the manifest is
+    # invalid), our main heuristic is:
+    #  - find the nearest Cargo.lock, and assume that's the root
+    #  - otherwise find the _furthest_ Cargo.toml and assume that's the root
+    #  - otherwise use the project root directory that we previously calculated.
+    #
+    # We never use the directory of the file as that could just be anything
+    # random, and we might as well just use the original project in that case
+    if candidate := self.FindProjectFromRootFiles( filepath,
+                                                   [ 'Cargo.lock' ],
+                                                   nearest = True ):
+      return candidate
+
+    if candidate := self.FindProjectFromRootFiles( filepath,
+                                                   [ 'Cargo.toml' ],
+                                                   nearest = False ):
+      return candidate
+
+    # Never use the directory of the file (see above).
+    return None if strict else self._project_directory
+
+
+  def _CargoWorkspaceRoot( self, directory ):
+    """Returns the root directory of the cargo workspace containing
+    |directory|, according to `cargo locate-project --workspace`, or None if
+    cargo isn't available or can't find one."""
+    directory = str( directory )
+    if directory in self._cargo_workspace_roots:
+      return self._cargo_workspace_roots[ directory ]
+
+    root = None
+    if self._cargo_path and os.path.isdir( directory ):
+      try:
+        handle = utils.SafePopen( [ self._cargo_path,
+                                    'locate-project',
+                                    '--workspace',
+                                    '--message-format',
+                                    'plain' ],
+                                  cwd = directory,
+                                  env = self.GetServerEnvironment(),
+                                  stdin_windows = PIPE,
+                                  stdout = PIPE,
+                                  stderr = PIPE )
+        try:
+          stdout, stderr = handle.communicate(
+            timeout = CARGO_LOCATE_PROJECT_TIMEOUT )
+        except subprocess.TimeoutExpired:
+          handle.kill()
+          handle.communicate()
+          raise
+        if handle.returncode == 0:
+          manifest = utils.ToUnicode( stdout ).strip()
+          if manifest:
+            root = os.path.dirname( manifest )
+        else:
+          LOGGER.debug( 'cargo locate-project failed in %s: %s',
+                        directory,
+                        utils.ToUnicode( stderr ).strip() )
+      except ( OSError, subprocess.TimeoutExpired ):
+        LOGGER.exception( 'Unable to run cargo locate-project in %s',
+                          directory )
+
+    self._cargo_workspace_roots[ directory ] = root
+    return root
 
 
   def ServerIsReady( self ):
