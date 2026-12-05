@@ -18,6 +18,8 @@
 from hamcrest import assert_that, contains_exactly, equal_to, has_entry
 from unittest.mock import patch
 from unittest import TestCase
+import contextlib
+from pathlib import Path
 
 from ycmd.completers.language_server.language_server_completer import (
     LanguageServerConnectionTimeout )
@@ -26,7 +28,10 @@ from ycmd.tests.rust import ( PathToTestFile,
                               StartRustCompleterServerInDirectory )
 from ycmd.tests.test_utils import ( BuildRequest,
                                     MockProcessTerminationTimingOut,
-                                    WaitUntilCompleterServerReady )
+                                    WaitUntilCompleterServerReady,
+                                    TemporaryTestDir )
+
+from ycmd import handlers
 
 
 def AssertRustCompleterServerIsRunning( app, is_running ):
@@ -138,3 +143,209 @@ class ServerManagementTest( TestCase ):
                        has_entry( 'is_running', False )
                      ) )
                    ) )
+
+
+@contextlib.contextmanager
+def TemporaryProjectLayout( project_files ):
+  import os
+  with TemporaryTestDir() as project_dir:
+    project_dir_path = Path( project_dir )
+    for file, contents in project_files.items():
+      file = project_dir_path / file
+      os.makedirs( file.parent, exist_ok = True )
+      file.write_text( contents )
+    yield project_dir_path
+
+
+class ProjectDetectionTest( TestCase ):
+  @IsolatedYcmd()
+  def test_ProjectDetection_CargoTomlFiles_None( self, app ):
+    with TemporaryProjectLayout( {
+      'src/main.rs': '',
+      'src/foo/main.rs': '',
+      'foo/main.rs': '',
+    } ) as project_dir:
+      StartRustCompleterServerInDirectory( app, project_dir )
+      completer = handlers._server_state.GetFiletypeCompleter( [ 'rust' ] )
+      assert_that(
+        completer.GetWorkspaceForFilepath( project_dir / 'src/main.rs',
+                                           strict=True ),
+        equal_to( None )
+      )
+      assert_that(
+        completer.GetWorkspaceForFilepath( project_dir / 'src/foo/main.rs',
+                                           strict=True ),
+        equal_to( None )
+      )
+      assert_that(
+        completer.GetWorkspaceForFilepath( project_dir / 'foo/main.rs',
+                                           strict=True ),
+        equal_to( None )
+      )
+      assert_that(
+        completer.GetWorkspaceForFilepath( project_dir / 'src/main.rs',
+                                           strict=False ),
+        equal_to( str( project_dir / 'src' ) )
+      )
+      assert_that(
+        completer.GetWorkspaceForFilepath( project_dir / 'src/foo/main.rs',
+                                           strict=False ),
+        equal_to( str( project_dir / 'src' ) )
+      )
+      assert_that(
+        completer.GetWorkspaceForFilepath( project_dir / 'foo/main.rs',
+                                           strict=False ),
+        equal_to( str( project_dir / 'src' ) )
+      )
+
+  @IsolatedYcmd()
+  def test_ProjectDetection_CargoTomlFiles_Justone( self, app ):
+    with TemporaryProjectLayout( {
+      'Cargo.toml': '',
+      'src/main.rs': '',
+      'src/foo/main.rs': '',
+      'foo/main.rs': '',
+    } ) as project_dir:
+      StartRustCompleterServerInDirectory( app, project_dir )
+      completer = handlers._server_state.GetFiletypeCompleter( [ 'rust' ] )
+      assert_that(
+        completer.GetWorkspaceForFilepath( project_dir / 'src/main.rs' ),
+        equal_to( str( project_dir ) )
+      )
+      assert_that(
+        completer.GetWorkspaceForFilepath( project_dir / 'src/foo/main.rs' ),
+        equal_to( str( project_dir ) )
+      )
+      assert_that(
+        completer.GetWorkspaceForFilepath( project_dir / 'foo/main.rs' ),
+        equal_to( str( project_dir ) )
+      )
+
+  @IsolatedYcmd()
+  def test_ProjectDetection_CargoTomlFiles_Nogaps( self, app ):
+    with TemporaryProjectLayout( {
+      'Cargo.toml': '',
+      'src/main.rs': '',
+      'src/Cargo.toml': '',
+      'src/foo/main.rs': '',
+      'src/foo/Cargo.toml': '',
+    } ) as project_dir:
+      StartRustCompleterServerInDirectory( app, project_dir )
+      completer = handlers._server_state.GetFiletypeCompleter( [ 'rust' ] )
+      assert_that(
+        completer.GetWorkspaceForFilepath( project_dir / 'src/main.rs' ),
+        equal_to( str( project_dir ) )
+      )
+      assert_that(
+        completer.GetWorkspaceForFilepath( project_dir / 'src/foo/main.rs' ),
+        equal_to( str( project_dir ) )
+      )
+
+  @IsolatedYcmd()
+  def test_ProjectDetection_CargoTomlFiles_Gaps( self, app ):
+    # This result is not ideal, but better in other tests/cases below
+    # This is the "historical" behaviour
+    with TemporaryProjectLayout( {
+      'Cargo.toml': '',
+      'src/foo/main.rs': '',
+      'src/foo/Cargo.toml': '',
+      'src/bar/main.rs': '',
+      'src/bar/Cargo.toml': '',
+    } ) as project_dir:
+      StartRustCompleterServerInDirectory( app, project_dir )
+      completer = handlers._server_state.GetFiletypeCompleter( [ 'rust' ] )
+      assert_that(
+        completer.GetWorkspaceForFilepath( project_dir / 'src/foo/main.rs' ),
+        equal_to( str( project_dir / 'src' / 'foo' ) )
+      )
+      assert_that(
+        completer.GetWorkspaceForFilepath( project_dir / 'src/bar/main.rs' ),
+        equal_to( str( project_dir / 'src' / 'bar' ) )
+      )
+
+
+  @IsolatedYcmd()
+  def test_ProjectDetection_CargoLockFiles( self, app ):
+    with self.subTest( 'justone' ):
+      with TemporaryProjectLayout( {
+        'Cargo.lock': '',
+        'src/main.rs': '',
+        'src/Cargo.toml': '',
+        'src/foo/main.rs': '',
+        'src/foo/Cargo.toml': '',
+      } ) as project_dir:
+        StartRustCompleterServerInDirectory( app, project_dir )
+        completer = handlers._server_state.GetFiletypeCompleter( [ 'rust' ] )
+        assert_that(
+          completer.GetWorkspaceForFilepath( project_dir / 'src/main.rs' ),
+          equal_to( str( project_dir ) )
+        )
+        assert_that(
+          completer.GetWorkspaceForFilepath( project_dir / 'src/foo/main.rs' ),
+          equal_to( str( project_dir ) )
+        )
+
+
+  @IsolatedYcmd()
+  def test_ProjectDetection_LockPrecedenceOverToml( self, app ):
+    with TemporaryProjectLayout( {
+      'Cargo.toml': '',
+      'sub/Cargo.lock': '',
+      'sub/Cargo.toml': '',
+      'sub/src/main.rs': '',
+      'other/Cargo.toml': '',
+      'other/src/main.rs': '',
+    } ) as project_dir:
+      StartRustCompleterServerInDirectory( app, project_dir )
+      completer = handlers._server_state.GetFiletypeCompleter( [ 'rust' ] )
+      # The nearest Cargo.lock wins over the furthest Cargo.toml
+      assert_that(
+        completer.GetWorkspaceForFilepath( project_dir / 'sub/src/main.rs' ),
+        equal_to( str( project_dir / 'sub' ) )
+      )
+      # Without a Cargo.lock, the furthest Cargo.toml is used
+      assert_that(
+        completer.GetWorkspaceForFilepath( project_dir / 'other/src/main.rs' ),
+        equal_to( str( project_dir ) )
+      )
+
+
+  @IsolatedYcmd()
+  def test_ProjectDetection_ManualProjectOverrideWithinPath( self, app ):
+    with TemporaryProjectLayout( {
+      'Cargo.lock': '',
+      'Cargo.toml': '',
+      'crates/a/Cargo.toml': '',
+      'crates/a/src/lib.rs': '',
+    } ) as project_dir:
+      StartRustCompleterServerInDirectory( app, project_dir )
+      completer = handlers._server_state.GetFiletypeCompleter( [ 'rust' ] )
+      # A configured project_directory containing the file wins over the
+      # Cargo.lock/Cargo.toml heuristics
+      with patch.dict( completer._settings,
+                       { 'project_directory': str( project_dir / 'crates' ) } ):
+        assert_that(
+          completer.GetWorkspaceForFilepath(
+            project_dir / 'crates/a/src/lib.rs' ),
+          equal_to( str( project_dir / 'crates' ) )
+        )
+
+
+  @IsolatedYcmd()
+  def test_ProjectDetection_ManualProjectIgnoredOutside( self, app ):
+    with TemporaryProjectLayout( {
+      'crates/a/Cargo.toml': '',
+      'crates/a/src/lib.rs': '',
+      'tools/x/Cargo.toml': '',
+      'tools/x/src/main.rs': '',
+    } ) as project_dir:
+      StartRustCompleterServerInDirectory( app, project_dir )
+      completer = handlers._server_state.GetFiletypeCompleter( [ 'rust' ] )
+      # A configured project_directory not containing the file is ignored
+      with patch.dict( completer._settings,
+                       { 'project_directory': str( project_dir / 'crates' ) } ):
+        assert_that(
+          completer.GetWorkspaceForFilepath(
+            project_dir / 'tools/x/src/main.rs' ),
+          equal_to( str( project_dir / 'tools' / 'x' ) )
+        )
