@@ -1739,6 +1739,14 @@ class LanguageServerCompleter( Completer ):
     return [ None for item in request[ 'params' ][ 'items' ] ]
 
 
+  def LanguageIdForFiletypes( self, file_types ):
+    """Returns the LSP languageId to send in textDocument/didOpen for a file
+    with the supplied (client) filetypes. The LSP spec doesn't mandate any
+    particular values, but some servers ignore documents whose languageId they
+    don't recognise. By default, the filetypes are joined with '/'."""
+    return '/'.join( file_types )
+
+
   def ExtraCapabilities( self ):
     """ If the server is a special snowflake that need special attention,
         override this to supply special snowflake capabilities."""
@@ -2232,7 +2240,9 @@ class LanguageServerCompleter( Completer ):
           msg = lsp.DidChangeWorkspaceFolders( workspace_for_file )
           self.GetConnection().SendNotification( msg )
 
-      msg = lsp.DidOpenTextDocument( file_state, file_types, contents )
+      msg = lsp.DidOpenTextDocument( file_state,
+                                     self.LanguageIdForFiletypes( file_types ),
+                                     contents )
 
       self.GetConnection().SendNotification( msg )
     elif action == lsp.ServerFileState.CHANGE_FILE:

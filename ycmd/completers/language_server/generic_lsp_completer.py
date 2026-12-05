@@ -30,6 +30,7 @@ class GenericLSPCompleter( language_server_completer.LanguageServerCompleter ):
     self._supported_filetypes = server_settings[ 'filetypes' ]
     self._project_root_files = server_settings.get( 'project_root_files', [] )
     self._capabilities = server_settings.get( 'capabilities', {} )
+    self._language_id = server_settings.get( 'languageId' )
 
     self._command_line = server_settings.get( 'cmdline' )
 
@@ -117,6 +118,21 @@ class GenericLSPCompleter( language_server_completer.LanguageServerCompleter ):
 
   def ExtraCapabilities( self ):
     return self._capabilities
+
+
+  def LanguageIdForFiletypes( self, file_types ):
+    # 'languageId' can be either a single string, used for all filetypes, or a
+    # dict mapping filetype to languageId. Filetypes without a mapping get the
+    # default behaviour.
+    if isinstance( self._language_id, str ):
+      return self._language_id
+
+    if isinstance( self._language_id, dict ):
+      for file_type in file_types:
+        if file_type in self._language_id:
+          return self._language_id[ file_type ]
+
+    return super().LanguageIdForFiletypes( file_types )
 
 
   def WorkspaceConfigurationResponse( self, request ):

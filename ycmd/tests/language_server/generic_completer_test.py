@@ -33,6 +33,7 @@ from ycmd.completers.language_server.language_server_completer import (
   TCPSingleStreamConnection,
   ResponseFailedException
 )
+from ycmd.completers.language_server import language_server_protocol as lsp
 from ycmd import handlers, utils
 from ycmd.tests.language_server import IsolatedYcmd, PathToTestFile
 from ycmd.tests.test_utils import ( BuildRequest,
@@ -779,3 +780,77 @@ class GenericCompleterTest( TestCase ):
                    },
                    'java': { 'rename': { 'enabled': False } }
                  } ) )
+
+
+  @IsolatedYcmd( { 'language_server':
+    [ { 'name': 'foo',
+        'filetypes': [ 'foo', 'bar' ],
+        'cmdline': [ 'node', PATH_TO_GENERIC_COMPLETER, '--stdio' ] } ] } )
+  def test_GenericLSPCompleter_LanguageId_Default( self, app ):
+    completer = handlers._server_state.GetFiletypeCompleter( [ 'foo' ] )
+    assert_that( completer.LanguageIdForFiletypes( [ 'foo' ] ),
+                 equal_to( 'foo' ) )
+    assert_that( completer.LanguageIdForFiletypes( [ 'foo', 'bar' ] ),
+                 equal_to( 'foo/bar' ) )
+
+
+  @IsolatedYcmd( { 'language_server':
+    [ { 'name': 'foo',
+        'filetypes': [ 'foo', 'bar' ],
+        'languageId': 'foolang',
+        'cmdline': [ 'node', PATH_TO_GENERIC_COMPLETER, '--stdio' ] } ] } )
+  def test_GenericLSPCompleter_LanguageId_String( self, app ):
+    completer = handlers._server_state.GetFiletypeCompleter( [ 'foo' ] )
+    assert_that( completer.LanguageIdForFiletypes( [ 'foo' ] ),
+                 equal_to( 'foolang' ) )
+    assert_that( completer.LanguageIdForFiletypes( [ 'bar' ] ),
+                 equal_to( 'foolang' ) )
+    assert_that( completer.LanguageIdForFiletypes( [ 'foo', 'bar' ] ),
+                 equal_to( 'foolang' ) )
+
+
+  @IsolatedYcmd( { 'language_server':
+    [ { 'name': 'foo',
+        'filetypes': [ 'foo', 'bar', 'baz' ],
+        'languageId': { 'foo': 'foolang', 'bar': 'barlang' },
+        'cmdline': [ 'node', PATH_TO_GENERIC_COMPLETER, '--stdio' ] } ] } )
+  def test_GenericLSPCompleter_LanguageId_Dict( self, app ):
+    completer = handlers._server_state.GetFiletypeCompleter( [ 'foo' ] )
+    assert_that( completer.LanguageIdForFiletypes( [ 'foo' ] ),
+                 equal_to( 'foolang' ) )
+    assert_that( completer.LanguageIdForFiletypes( [ 'bar' ] ),
+                 equal_to( 'barlang' ) )
+    # First mapped filetype wins
+    assert_that( completer.LanguageIdForFiletypes( [ 'baz', 'bar', 'foo' ] ),
+                 equal_to( 'barlang' ) )
+    # Unmapped filetypes fall back to the default
+    assert_that( completer.LanguageIdForFiletypes( [ 'baz' ] ),
+                 equal_to( 'baz' ) )
+
+
+  @IsolatedYcmd( { 'language_server':
+    [ { 'name': 'foo',
+        'filetypes': [ 'foo' ],
+        'languageId': { 'foo': 'foolang' },
+        'cmdline': [ 'node', PATH_TO_GENERIC_COMPLETER, '--stdio' ] } ] } )
+  def test_GenericLSPCompleter_LanguageId_SentInDidOpen( self, app ):
+    completer = handlers._server_state.GetFiletypeCompleter( [ 'foo' ] )
+    request = BuildRequest( filepath = TEST_FILE,
+                            filetype = 'foo',
+                            line_num = 1,
+                            column_num = 1,
+                            contents = TEST_FILE_CONTENT,
+                            event_name = 'FileReadyToParse' )
+    app.post_json( '/event_notification', request )
+    WaitUntilCompleterServerReady( app, 'foo' )
+
+    with patch( 'ycmd.completers.language_server.language_server_protocol.'
+                'DidOpenTextDocument',
+                wraps = lsp.DidOpenTextDocument ) as did_open:
+      # Force the file to be re-opened
+      completer._server_file_state[ TEST_FILE ].state = (
+        lsp.ServerFileState.CLOSED )
+      app.post_json( '/event_notification', request )
+
+    did_open.assert_called_once()
+    assert_that( did_open.call_args.args[ 1 ], equal_to( 'foolang' ) )

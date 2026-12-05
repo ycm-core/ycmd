@@ -482,11 +482,11 @@ def DidChangeConfiguration( config ):
   } )
 
 
-def DidOpenTextDocument( file_state, file_types, file_contents ):
+def DidOpenTextDocument( file_state, language_id, file_contents ):
   return BuildNotification( 'textDocument/didOpen', {
     'textDocument': {
       'uri': FilePathToUri( file_state.filename ),
-      'languageId': '/'.join( file_types ),
+      'languageId': language_id,
       'version': file_state.version,
       'text': file_contents
     }
