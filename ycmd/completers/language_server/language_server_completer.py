@@ -1318,8 +1318,9 @@ class LanguageServerCompleter( Completer ):
       items = result
       is_incomplete = False
     else:
-      items = result[ 'items' ]
-      is_incomplete = result[ 'isIncomplete' ]
+      # Some servers illegally return null for 'items'.
+      items = result.get( 'items' ) or []
+      is_incomplete = result.get( 'isIncomplete', False )
 
     # Note: _CandidatesFromCompletionItems does a lot of work on the actual
     # completion text to ensure that the returned text and start_codepoint are
@@ -3243,7 +3244,15 @@ def _InsertionTextForItem( request_data, item ):
   # are a pain, and require fixing up later in some cases, as most of our
   # clients won't be able to apply arbitrary edits (only 'completion', as
   # opposed to 'content assist').
-  if 'textEdit' in item and item[ 'textEdit' ]:
+  #
+  # We don't advertise insertReplaceSupport, so we should only ever receive a
+  # TextEdit (with a 'range'). Some servers (such as the JetBrains Kotlin
+  # server) send an InsertReplaceEdit (with 'insert' and 'replace' ranges)
+  # anyway. In that case we ignore the edit and fall back to the
+  # insertText/label as if no textEdit was supplied.
+  if ( 'textEdit' in item and
+       item[ 'textEdit' ] and
+       'range' in item[ 'textEdit' ] ):
     text_edit = item[ 'textEdit' ]
     start_codepoint = _GetCompletionItemStartCodepointOrReject( text_edit,
                                                                 request_data )
