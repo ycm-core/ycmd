@@ -194,13 +194,17 @@ def Main():
                                     args.stderr,
                                     args.keep_logfiles )
   atexit.register( handlers.ServerCleanup )
-  handlers.app.install( WatchdogPlugin( args.idle_suicide_seconds,
-                                        args.check_interval_seconds ) )
-  handlers.app.install( HmacPlugin( hmac_secret ) )
   CloseStdin()
+  # Create the server before the watchdog: its idle timer starts as soon as it
+  # is created, and creating the server can be slow (wsgiref looks up the
+  # host's FQDN), so the watchdog could otherwise shut ycmd down before it has
+  # served a single request.
   handlers.wsgi_server = StoppableWSGIServer( handlers.app,
                                               host = args.host,
                                               port = args.port )
+  handlers.app.install( WatchdogPlugin( args.idle_suicide_seconds,
+                                        args.check_interval_seconds ) )
+  handlers.app.install( HmacPlugin( hmac_secret ) )
   if sys.stdin is not None:
     print( f'serving on http://{ handlers.wsgi_server.server_name }:'
            f'{ handlers.wsgi_server.server_port }' )
