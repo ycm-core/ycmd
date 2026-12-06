@@ -26,9 +26,10 @@ import os
 import socket
 import time
 import queue
+import re
 import subprocess
 import threading
-from watchdog.events import PatternMatchingEventHandler
+from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
 from ycmd import extra_conf_store, responses, utils
@@ -44,6 +45,9 @@ NO_HOVER_INFORMATION = 'No hover information.'
 REQUEST_TIMEOUT_COMPLETION = 5
 REQUEST_TIMEOUT_INITIALISE = 30
 REQUEST_TIMEOUT_COMMAND    = 30
+# How long to wait for the server process to exit after asking it to (and then
+# after terminating it) before forcibly stopping it.
+SERVER_EXIT_TIMEOUT        = 5
 CONNECTION_TIMEOUT         = 5
 
 # Size of the notification ring buffer
@@ -298,8 +302,13 @@ class LanguageServerConnection( threading.Thread ):
     pass # pragma: no cover
 
 
-  def _CancelWatchdogThreads( self ):
-    for observer in self._observers:
+  def _CancelWatchdogThreads( self, registration_id = None ):
+    if registration_id is None:
+      ids = list( self._observers )
+    else:
+      ids = [ registration_id ] if registration_id in self._observers else []
+    for reg_id in ids:
+      observer = self._observers.pop( reg_id )
       observer.stop()
       observer.join()
 
@@ -343,7 +352,7 @@ class LanguageServerConnection( threading.Thread ):
     self._notification_handler = notification_handler
 
     self._collector = RejectCollector()
-    self._observers = []
+    self._observers = {}
 
 
   @contextlib.contextmanager
@@ -594,20 +603,32 @@ class LanguageServerConnection( threading.Thread ):
               watcher[ 'globPattern' ][ 'baseUri' ],
               watcher[ 'globPattern' ][ 'pattern' ]
             )
-          if isinstance( base, dict ):
-            # WorkspaceFolder
-            base = base[ 'uri' ]
+            if isinstance( base, dict ):
+              # WorkspaceFolder
+              base = base[ 'uri' ]
+            # RelativePattern bases are URIs, not paths
+            try:
+              base = lsp.UriToFilePath( base )
+            except lsp.InvalidUriException:
+              LOGGER.debug( 'Ignoring file watcher with invalid base URI %s',
+                            base )
+              continue
 
           pattern = os.path.join( base, pattern )
           if os.path.isdir( pattern ):
             pattern = os.path.join( pattern, '**' )
           globs.append( pattern )
+        # A re-registration with the same id replaces the previous one
+        # (otherwise we leak an observer per registration and process every
+        # file event once for each of them). The id is mandatory, but be
+        # lenient, as we were before.
+        self._CancelWatchdogThreads( reg.get( 'id' ) )
         observer = Observer()
         observer.schedule( self._watchdog_factory( globs ),
                            self._project_directory,
                            recursive = True )
         observer.start()
-        self._observers.append( observer )
+        self._observers[ reg.get( 'id' ) ] = observer
     self.SendResponse( lsp.Void( request ) )
 
 
@@ -627,7 +648,7 @@ class LanguageServerConnection( threading.Thread ):
       elif method == 'client/unregisterCapability':
         for reg in request[ 'params' ][ 'unregisterations' ]:
           if reg[ 'method' ] == 'workspace/didChangeWatchedFiles':
-            self._CancelWatchdogThreads()
+            self._CancelWatchdogThreads( reg.get( 'id' ) )
         self.SendResponse( lsp.Void( request ) )
       elif method == 'workspace/workspaceFolders':
         self.SendResponse(
@@ -675,6 +696,13 @@ class LanguageServerConnection( threading.Thread ):
         except Exception:
           LOGGER.exception( 'Handling message in poll thread failed: %s',
                             message )
+
+
+  def InjectNotification( self, message ):
+    """Queue |message| for delivery via the notification queue (i.e. to
+    PollForMessages) as if it had been received from the server. The
+    completer's HandleNotificationInPollThread is not called for it."""
+    self._AddNotificationToQueue( message )
 
 
   def _AddNotificationToQueue( self, message ):
@@ -1001,6 +1029,11 @@ class LanguageServerCompleter( Completer ):
     self._server_info_mutex = threading.Lock()
     self.ServerReset()
 
+    # The client's formatting options (tab_size, insert_spaces) by filepath, as
+    # sent with the latest command request for that file. Servers can ask for
+    # these via workspace/configuration while handling the command.
+    self._editor_formatting_options = {}
+
     # LSP allows servers to return an incomplete list of completions. The cache
     # cannot be used in that case and the current column must be sent to the
     # language server for the subsequent completion requests; otherwise, the
@@ -1056,6 +1089,8 @@ class LanguageServerCompleter( Completer ):
     self._initialize_event = threading.Event()
     self._on_initialize_complete_handlers = []
     self._server_capabilities = None
+    self._pull_diagnostics_supported = False
+    self._pull_diagnostics_result_ids = {}
     self._workspace_notification_supported = False
     self._is_completion_provider = False
     self._resolve_completion_items = False
@@ -1175,9 +1210,9 @@ class LanguageServerCompleter( Completer ):
       # ensure that isn't blocked, we close all of our connections and wait
       # for the process to exit.
       #
-      # If, after a small delay, the server has not shut down we do NOT kill
-      # it; we expect that it will shut itself down eventually. This is
-      # predominantly due to strange process behaviour on Windows.
+      # If, after a small delay, the server has not exited, we terminate it,
+      # and failing that, kill it. Some servers (notably jdt.ls) can hang while
+      # shutting down, and otherwise we'd leave them running forever.
 
       # NOTE: While waiting for the connection to close, we must _not_ hold any
       # locks (in fact, we must not hold locks that might be needed when
@@ -1197,14 +1232,11 @@ class LanguageServerCompleter( Completer ):
             stream.close()
 
         with self._server_info_mutex:
-          utils.WaitUntilProcessIsTerminated( self._server_handle,
-                                              timeout = 30 )
+          _StopServerProcess( self._server_handle, self.GetServerName() )
 
         LOGGER.info( '%s stopped', self.GetServerName() )
     except Exception:
       LOGGER.exception( 'Error while stopping %s', self.GetServerName() )
-      # We leave the process running. Hopefully it will eventually die of its
-      # own accord.
 
     with self._server_info_mutex:
       # Tidy up our internal state, even if the completer server didn't close
@@ -1318,8 +1350,9 @@ class LanguageServerCompleter( Completer ):
       items = result
       is_incomplete = False
     else:
-      items = result[ 'items' ]
-      is_incomplete = result[ 'isIncomplete' ]
+      # Some servers illegally return null for 'items'.
+      items = result.get( 'items' ) or []
+      is_incomplete = result.get( 'isIncomplete', False )
 
     # Note: _CandidatesFromCompletionItems does a lot of work on the actual
     # completion text to ensure that the returned text and start_codepoint are
@@ -1684,6 +1717,7 @@ class LanguageServerCompleter( Completer ):
         GetFileLines( request_data, current_file )[ current_line_lsp ],
         request_data[ 'column_codepoint' ] ) - 1
     minimum_distance = None
+    nearest = None
 
     message = 'No diagnostics for current line.'
     for diagnostic in diagnostics:
@@ -1694,18 +1728,27 @@ class LanguageServerCompleter( Completer ):
       point = { 'line': current_line_lsp, 'character': current_column }
       distance = _DistanceOfPointToRange( point, diagnostic[ 'range' ] )
       if minimum_distance is None or distance < minimum_distance:
-        message = diagnostic[ 'message' ]
-        try:
-          code = diagnostic[ 'code' ]
-          message += f' [{ code }]' # noqa
-        except KeyError:
-          pass
-
+        nearest = diagnostic
         if distance == 0:
           break
         minimum_distance = distance
 
+    if nearest is not None:
+      message = self.BuildDetailedDiagnostic( nearest )
     return responses.BuildDisplayMessageResponse( message )
+
+
+  def BuildDetailedDiagnostic( self, diagnostic ):
+    """Returns the text to display for the LSP |diagnostic| in response to
+    the detailed diagnostic request. Completers may override this to use
+    server-specific information."""
+    message = diagnostic[ 'message' ]
+    try:
+      code = diagnostic[ 'code' ]
+      message += f' [{ code }]' # noqa
+    except KeyError:
+      pass
+    return message
 
 
   @abc.abstractmethod
@@ -1728,8 +1771,17 @@ class LanguageServerCompleter( Completer ):
 
   def WorkspaceConfigurationResponse( self, request ):
     """If the concrete completer wants to respond to workspace/configuration
-       requests, it should override this method."""
-    return None
+       requests, it should override this method. The default implementation
+       returns null for each requested item, per the LSP spec."""
+    return [ None for item in request[ 'params' ][ 'items' ] ]
+
+
+  def LanguageIdForFiletypes( self, file_types ):
+    """Returns the LSP languageId to send in textDocument/didOpen for a file
+    with the supplied (client) filetypes. The LSP spec doesn't mandate any
+    particular values, but some servers ignore documents whose languageId they
+    don't recognise. By default, the filetypes are joined with '/'."""
+    return '/'.join( file_types )
 
 
   def ExtraCapabilities( self ):
@@ -1774,6 +1826,35 @@ class LanguageServerCompleter( Completer ):
          a callable.
     If there are no custom subcommands, an empty dict should be returned."""
     return {}
+
+
+  def OnUserCommand( self, arguments, request_data ):
+    self._RememberEditorFormattingOptions( request_data )
+    return super().OnUserCommand( arguments, request_data )
+
+
+  def _RememberEditorFormattingOptions( self, request_data ):
+    filepath = request_data.get( 'filepath' )
+    if not filepath:
+      return
+    options = request_data.get( 'options' )
+    if options:
+      # Copy, as e.g. Format consumes them
+      self._editor_formatting_options[ filepath ] = dict( options )
+    else:
+      self._editor_formatting_options.pop( filepath, None )
+
+
+  def EditorFormattingOptions( self, uri ):
+    """Returns the client's formatting options (a dict with tab_size and
+    insert_spaces) sent with the latest command request for the file |uri|, or
+    None if there were none."""
+    if not uri:
+      return None
+    try:
+      return self._editor_formatting_options.get( lsp.UriToFilePath( uri ) )
+    except lsp.InvalidUriException:
+      return None
 
 
   def GetSubcommandsMap( self ):
@@ -1968,6 +2049,14 @@ class LanguageServerCompleter( Completer ):
 
     self._UpdateServerWithFileContents( request_data )
 
+    filepath = request_data[ 'filepath' ]
+    uri = lsp.FilePathToUri( filepath )
+
+    # For servers that use the pull diagnostics model, request diagnostics
+    # asynchronously. The response will be delivered via PollForMessages.
+    if self._pull_diagnostics_supported:
+      self._PullDiagnosticsAsync( uri )
+
     # Return the latest diagnostics that we have received.
     #
     # NOTE: We also return diagnostics asynchronously via the long-polling
@@ -1977,8 +2066,6 @@ class LanguageServerCompleter( Completer ):
     # However, we _also_ return them here to refresh diagnostics after, say
     # changing the active file in the editor, or for clients not supporting the
     # polling mechanism.
-    filepath = request_data[ 'filepath' ]
-    uri = lsp.FilePathToUri( filepath )
     contents = GetFileLines( request_data, filepath )
     with self._latest_diagnostics_mutex:
       if uri in self._latest_diagnostics:
@@ -2097,6 +2184,62 @@ class LanguageServerCompleter( Completer ):
         self._latest_diagnostics[ uri ] = params[ 'diagnostics' ]
 
 
+  def _PullDiagnosticsAsync( self, uri ):
+    """Send an async textDocument/diagnostic request for the given URI.
+    The response is handled in the message pump thread via
+    _HandlePullDiagnosticsResponse."""
+    request_id = self.GetConnection().NextRequestId()
+    params = { 'textDocument': { 'uri': uri } }
+
+    with self._latest_diagnostics_mutex:
+      result_id = self._pull_diagnostics_result_ids.get( uri )
+    if result_id is not None:
+      params[ 'previousResultId' ] = result_id
+
+    msg = lsp.BuildRequest( request_id,
+                            'textDocument/diagnostic',
+                            params )
+
+    def handler( response, message ):
+      if message is None:
+        return
+      self._HandlePullDiagnosticsResponse( uri, message )
+
+    self.GetConnection().GetResponseAsync( request_id, msg, handler )
+
+
+  def _HandlePullDiagnosticsResponse( self, uri, message ):
+    """Handle the response to a textDocument/diagnostic request. Called in the
+    message pump thread context."""
+    if 'error' in message:
+      LOGGER.warning( 'Pull diagnostics request failed: %s',
+                      message[ 'error' ] )
+      return
+
+    result = message.get( 'result' ) or {}
+    new_result_id = result.get( 'resultId' )
+    is_full = result.get( 'kind' ) == 'full'
+
+    with self._latest_diagnostics_mutex:
+      if new_result_id is not None:
+        self._pull_diagnostics_result_ids[ uri ] = new_result_id
+      if is_full:
+        diagnostics = result.get( 'items' ) or []
+        self._latest_diagnostics[ uri ] = diagnostics
+
+    # For an 'unchanged' report, the diagnostics we already have are current.
+    if is_full:
+      # Inject a synthetic publishDiagnostics notification so that
+      # PollForMessages delivers these diagnostics to the client via the
+      # existing code path. Injecting it (rather than going through
+      # _DispatchMessage) means HandleNotificationInPollThread won't fire,
+      # avoiding a double-store.
+      self.GetConnection().InjectNotification( {
+        'method': 'textDocument/publishDiagnostics',
+        'params': { 'uri': uri, 'diagnostics': diagnostics }
+      } )
+
+
   def ConvertNotificationToMessage( self, request_data, notification ):
     """Convert the supplied server notification to a ycmd message. Returns None
     if the notification should be ignored.
@@ -2196,16 +2339,18 @@ class LanguageServerCompleter( Completer ):
           msg = lsp.DidChangeWorkspaceFolders( workspace_for_file )
           self.GetConnection().SendNotification( msg )
 
-      msg = lsp.DidOpenTextDocument( file_state, file_types, contents )
+      msg = lsp.DidOpenTextDocument( file_state,
+                                     self.LanguageIdForFiletypes( file_types ),
+                                     contents )
 
       self.GetConnection().SendNotification( msg )
     elif action == lsp.ServerFileState.CHANGE_FILE:
-      # FIXME: DidChangeTextDocument doesn't actually do anything
-      # different from DidOpenTextDocument other than send the right
-      # message, because we don't actually have a mechanism for generating
-      # the diffs. This isn't strictly necessary, but might lead to
-      # performance problems.
-      msg = lsp.DidChangeTextDocument( file_state, contents )
+      # FIXME: DidChangeTextDocument always sends the whole document, because
+      # we don't actually have a mechanism for generating the diffs. This isn't
+      # strictly necessary, but might lead to performance problems.
+      msg = lsp.DidChangeTextDocument( file_state,
+                                       contents,
+                                       self._sync_type == 'Incremental' )
       self.GetConnection().SendNotification( msg )
 
 
@@ -2260,7 +2405,9 @@ class LanguageServerCompleter( Completer ):
 
       action = file_state.GetSavedFileAction( contents )
       if action == lsp.ServerFileState.CHANGE_FILE:
-        msg = lsp.DidChangeTextDocument( file_state, contents )
+        msg = lsp.DidChangeTextDocument( file_state,
+                                         contents,
+                                         self._sync_type == 'Incremental' )
         self.GetConnection().SendNotification( msg )
 
     return files_to_purge
@@ -2316,6 +2463,10 @@ class LanguageServerCompleter( Completer ):
 
     del self._server_file_state[ file_state.filename ]
 
+    uri = lsp.FilePathToUri( file_path )
+    with self._latest_diagnostics_mutex:
+      self._pull_diagnostics_result_ids.pop( uri, None )
+
 
   def GetProjectRootFiles( self ):
     """Returns a list of globs matching files that indicate the root of the
@@ -2361,6 +2512,44 @@ class LanguageServerCompleter( Completer ):
     return os.path.dirname( filepath )
 
 
+  def FindProjectFromRootFiles( self,
+                                filepath,
+                                project_root_files,
+                                nearest=True ):
+
+    project_folder = None
+    project_root_type = None
+
+    # First, find the nearest dir that has one of the root file types
+    for folder in utils.PathsToAllParentFolders( filepath ):
+      f = Path( folder )
+      for root_file in project_root_files:
+        if next( f.glob( root_file ), [] ):
+          # Found one, store the root file and the current nearest folder
+          project_root_type = root_file
+          project_folder = folder
+          break
+      if project_folder:
+        break
+
+    if not project_folder:
+      return None
+
+    # If asking for the nearest, return the one found
+    if nearest:
+      return str( project_folder )
+
+    # Otherwise keep searching up from the nearest until we don't find any more
+    for folder in utils.PathsToAllParentFolders( os.path.join( project_folder,
+                                                               '..' ) ):
+      f = Path( folder )
+      if next( f.glob( project_root_type ), [] ):
+        project_folder = folder
+      else:
+        break
+    return project_folder
+
+
   def GetWorkspaceForFilepath( self, filepath, strict = False ):
     """Return the workspace of the provided filepath. This could be a subproject
     or a completely unrelated project to the root directory.
@@ -2371,12 +2560,12 @@ class LanguageServerCompleter( Completer ):
     reuse this implementation.
     """
     project_root_files = self.GetProjectRootFiles()
+    workspace = None
     if project_root_files:
-      for folder in utils.PathsToAllParentFolders( filepath ):
-        for root_file in project_root_files:
-          if next( Path( folder ).glob( root_file ), [] ):
-            return folder
-    return None if strict else os.path.dirname( filepath )
+      workspace = self.FindProjectFromRootFiles( filepath,
+                                                 project_root_files,
+                                                 nearest = True )
+    return workspace or ( None if strict else os.path.dirname( filepath ) )
 
 
   def _SendInitialize( self, request_data ):
@@ -2467,6 +2656,12 @@ class LanguageServerCompleter( Completer ):
           'completionProvider' in self._server_capabilities )
 
       self._SetUpSemanticTokenAtlas( self._server_capabilities )
+
+      self._pull_diagnostics_supported = _IsCapabilityProvided(
+          self._server_capabilities, 'diagnosticProvider' )
+      if self._pull_diagnostics_supported:
+        LOGGER.info( '%s: Server supports pull diagnostics',
+                     self.Language() )
 
       sync = self._server_capabilities.get( 'textDocumentSync' )
       if sync is not None:
@@ -3059,6 +3254,7 @@ class LanguageServerCompleter( Completer ):
 
 
   def ResolveFixit( self, request_data ):
+    self._RememberEditorFormattingOptions( request_data )
     fixit = request_data[ 'fixit' ]
     if 'command' not in fixit:
       # Somebody has sent us an already resolved fixit.
@@ -3243,7 +3439,15 @@ def _InsertionTextForItem( request_data, item ):
   # are a pain, and require fixing up later in some cases, as most of our
   # clients won't be able to apply arbitrary edits (only 'completion', as
   # opposed to 'content assist').
-  if 'textEdit' in item and item[ 'textEdit' ]:
+  #
+  # We don't advertise insertReplaceSupport, so we should only ever receive a
+  # TextEdit (with a 'range'). Some servers (such as the JetBrains Kotlin
+  # server) send an InsertReplaceEdit (with 'insert' and 'replace' ranges)
+  # anyway. In that case we ignore the edit and fall back to the
+  # insertText/label as if no textEdit was supplied.
+  if ( 'textEdit' in item and
+       item[ 'textEdit' ] and
+       'range' in item[ 'textEdit' ] ):
     text_edit = item[ 'textEdit' ]
     start_codepoint = _GetCompletionItemStartCodepointOrReject( text_edit,
                                                                 request_data )
@@ -3598,6 +3802,37 @@ def TextEditToChunks( request_data, uri, text_edit ):
   ]
 
 
+def _StopServerProcess( handle, server_name ):
+  """Waits for the server process |handle| to exit, having asked it to. If it
+  doesn't exit within SERVER_EXIT_TIMEOUT, terminate it, and if it still
+  doesn't exit, kill it. Raises RuntimeError if even that fails."""
+  try:
+    utils.WaitUntilProcessIsTerminated( handle, timeout = SERVER_EXIT_TIMEOUT )
+    return
+  except RuntimeError:
+    pass
+
+  for action, stop in ( ( 'terminating', handle.terminate ),
+                        ( 'killing', handle.kill ) ):
+    LOGGER.warning( '%s (PID %s) did not exit; %s it',
+                    server_name,
+                    handle.pid,
+                    action )
+    try:
+      stop()
+    except OSError:
+      # It exited in the meantime
+      pass
+    try:
+      utils.WaitUntilProcessIsTerminated( handle,
+                                          timeout = SERVER_EXIT_TIMEOUT )
+      return
+    except RuntimeError:
+      pass
+
+  raise RuntimeError( f'Unable to stop { server_name }, PID { handle.pid }' )
+
+
 def WorkspaceEditToFixIt( request_data,
                           workspace_edit,
                           text='',
@@ -3688,10 +3923,97 @@ class EditCollector:
     connection.SendResponse( lsp.ApplyEditResponse( request, True ) )
 
 
-class WatchdogHandler( PatternMatchingEventHandler ):
+def _ExpandBraces( pattern ):
+  match = re.search( r'\{([^{}]*)\}', pattern )
+  if not match:
+    return [ pattern ]
+  return [ expanded
+           for option in match.group( 1 ).split( ',' )
+           for expanded in _ExpandBraces( pattern[ : match.start() ] +
+                                          option +
+                                          pattern[ match.end() : ] ) ]
+
+
+def _NormaliseSeparators( path ):
+  """Watchdog paths (and patterns built with os.path.join) use the native
+  separator, but LSP globs always use '/'. Match on '/' everywhere."""
+  if os.sep != '/':
+    path = path.replace( os.sep, '/' )
+  if os.altsep and os.altsep != '/':
+    path = path.replace( os.altsep, '/' )
+  return path
+
+
+def _CharacterClassEnd( glob, start ):
+  """Returns the index of the ']' closing the character class opened at
+  glob[ start ], or None if it isn't closed (in which case the '[' is a
+  literal). As with fnmatch, a ']' immediately after '[' or '[!' is a literal
+  member of the class."""
+  i = start + 1
+  if i < len( glob ) and glob[ i ] == '!':
+    i += 1
+  end = glob.find( ']', i + 1 )
+  return None if end < 0 else end
+
+
+def _GlobToRegex( glob ):
+  """Translates an LSP glob (supporting *, ?, **, [a-z], [!a-z] and {a,b},
+  after brace expansion) to a regex."""
+  out = []
+  i = 0
+  while i < len( glob ):
+    if glob.startswith( '**/', i ):
+      out.append( '(?:.*/)?' )
+      i += 3
+    elif glob.startswith( '**', i ):
+      out.append( '.*' )
+      i += 2
+    elif glob[ i ] == '*':
+      out.append( '[^/]*' )
+      i += 1
+    elif glob[ i ] == '?':
+      out.append( '[^/]' )
+      i += 1
+    elif glob[ i ] == '[' and _CharacterClassEnd( glob, i ) is not None:
+      end = _CharacterClassEnd( glob, i )
+      body = glob[ i + 1 : end ]
+      negate = body.startswith( '!' )
+      if negate:
+        body = body[ 1 : ]
+      body = body.replace( '\\', '\\\\' ).replace( '^', '\\^' )
+      out.append( ( '[^/' if negate else '[' ) + body + ']' )
+      i = end + 1
+    else:
+      out.append( re.escape( glob[ i ] ) )
+      i += 1
+  return ''.join( out )
+
+
+class WatchdogHandler( FileSystemEventHandler ):
   def __init__( self, server, patterns ):
-    super().__init__( patterns )
+    super().__init__()
     self._server = server
+    # The server can register hundreds of globs. We match them all with a
+    # single regex rather than testing each one for every file event.
+    #
+    # Matching is case-insensitive and separator-agnostic, as it was when we
+    # used watchdog's PatternMatchingEventHandler.
+    regexes = [ _GlobToRegex( expanded )
+                for pattern in patterns
+                for expanded in _ExpandBraces(
+                  _NormaliseSeparators( pattern ) ) ]
+    self._matcher = re.compile(
+      '(?:' + '|'.join( regexes ) + ')\\Z' if regexes else r'(?!)',
+      re.IGNORECASE ).match
+
+
+  def dispatch( self, event ):
+    paths = [ event.src_path ]
+    if getattr( event, 'dest_path', None ):
+      paths.append( event.dest_path )
+    if any( self._matcher( _NormaliseSeparators( os.fsdecode( p ) ) )
+            for p in paths ):
+      super().dispatch( event )
 
 
   def on_created( self, event ):

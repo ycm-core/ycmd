@@ -110,7 +110,7 @@ class DebugInfoTest( TestCase ):
             has_entries( {
               'key': 'Settings',
               'value': json.dumps(
-                { 'bundles': [] },
+                { 'bundles': [], 'java.signatureHelp.enabled': True },
                 indent = 2,
                 sort_keys = True )
             } ),
@@ -170,7 +170,9 @@ class DebugInfoTest( TestCase ):
             has_entries( {
               'key': 'Settings',
               'value': json.dumps(
-                { 'java.rename.enabled': False, 'bundles': [] },
+                { 'java.rename.enabled': False,
+                  'java.signatureHelp.enabled': True,
+                  'bundles': [] },
                 indent = 2,
                 sort_keys = True )
             } ),

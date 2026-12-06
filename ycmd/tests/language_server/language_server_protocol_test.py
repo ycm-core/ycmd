@@ -16,7 +16,8 @@
 # along with ycmd.  If not, see <http://www.gnu.org/licenses/>.
 
 from ycmd.completers.language_server import language_server_protocol as lsp
-from hamcrest import assert_that, equal_to, calling, is_not, raises
+from hamcrest import ( assert_that, equal_to, calling, has_entries, has_entry,
+                       is_not, raises )
 from unittest import TestCase
 from ycmd.tests.test_utils import UnixOnly, WindowsOnly
 
@@ -144,6 +145,20 @@ class LanguageServerProtocolTest( TestCase ):
     assert_that( file2_state.state, equal_to( lsp.ServerFileState.CLOSED ) )
 
 
+  def test_DidOpenTextDocument_LanguageId( self ):
+    file_state = lsp.ServerFileState( '/foo/bar.robot' )
+    file_state.GetDirtyFileAction( 'contents' )
+    message = lsp.DidOpenTextDocument( file_state,
+                                       'robotframework',
+                                       'contents' )
+    assert_that( lsp.Parse( message.split( b'\r\n\r\n', 1 )[ 1 ] ),
+                 has_entry( 'params', has_entry( 'textDocument', has_entries( {
+                   'languageId': 'robotframework',
+                   'text': 'contents',
+                   'version': file_state.version,
+                 } ) ) ) )
+
+
   @UnixOnly
   def test_UriToFilePath_Unix( self ):
     assert_that( calling( lsp.UriToFilePath ).with_args( 'test' ),
@@ -206,3 +221,80 @@ class LanguageServerProtocolTest( TestCase ):
                      equal_to( code_units ) )
         assert_that( lsp.UTF16CodeUnitsToCodepoints( line_value, code_units ),
                      equal_to( codepoints ) )
+
+
+  def test_EndPosition( self ):
+    for contents, line, character in [
+        ( '', 0, 0 ),
+        ( 'abc', 0, 3 ),
+        ( 'abc\n', 1, 0 ),
+        ( 'a\nbc', 1, 2 ),
+        ( 'a\r\nbc', 1, 2 ),
+        ( 'a\n\n', 2, 0 ),
+        ( '😉', 0, 2 ),
+        ( 'x\nte😉st', 1, 6 ),
+    ]:
+      with self.subTest( contents = contents ):
+        assert_that( lsp.EndPosition( contents ),
+                     equal_to( { 'line': line, 'character': character } ) )
+
+
+  def test_ServerFileState_PreviousEndPosition( self ):
+    file_state = lsp.ServerFileState( '/foo/bar' )
+
+    # Opening: the server had nothing before.
+    assert_that( file_state.GetDirtyFileAction( 'a\nbc' ),
+                 equal_to( lsp.ServerFileState.OPEN_FILE ) )
+    assert_that( file_state.previous_end_position,
+                 equal_to( { 'line': 0, 'character': 0 } ) )
+
+    # Change: the previous end is the end of what we last sent.
+    assert_that( file_state.GetDirtyFileAction( '😉' ),
+                 equal_to( lsp.ServerFileState.CHANGE_FILE ) )
+    assert_that( file_state.previous_end_position,
+                 equal_to( { 'line': 1, 'character': 2 } ) )
+
+    # No change: nothing is sent, so the previous end is unchanged.
+    assert_that( file_state.GetDirtyFileAction( '😉' ),
+                 equal_to( lsp.ServerFileState.NO_ACTION ) )
+    assert_that( file_state.previous_end_position,
+                 equal_to( { 'line': 1, 'character': 2 } ) )
+
+    # Saved file differs from the last version sent.
+    assert_that( file_state.GetSavedFileAction( 'xyz\n' ),
+                 equal_to( lsp.ServerFileState.CHANGE_FILE ) )
+    assert_that( file_state.previous_end_position,
+                 equal_to( { 'line': 0, 'character': 2 } ) )
+
+    # Another change
+    assert_that( file_state.GetDirtyFileAction( 'xyz\nw' ),
+                 equal_to( lsp.ServerFileState.CHANGE_FILE ) )
+    assert_that( file_state.previous_end_position,
+                 equal_to( { 'line': 1, 'character': 0 } ) )
+
+
+  def test_DidChangeTextDocument_FullAndIncremental( self ):
+    def Change( message ):
+      body = message.split( b'\r\n\r\n', 1 )[ 1 ]
+      return lsp.Parse( body )[ 'params' ][ 'contentChanges' ]
+
+    file_state = lsp.ServerFileState( '/foo/bar' )
+    file_state.GetDirtyFileAction( 'line one\nline 😉' )
+    file_state.GetDirtyFileAction( 'new' )
+
+    # Full sync: whole document, no range
+    assert_that( Change( lsp.DidChangeTextDocument( file_state, 'new' ) ),
+                 equal_to( [ { 'text': 'new' } ] ) )
+
+    # Incremental sync: whole document, replacing the whole previous document
+    assert_that(
+      Change( lsp.DidChangeTextDocument( file_state,
+                                         'new',
+                                         incremental = True ) ),
+      equal_to( [ {
+        'text': 'new',
+        'range': {
+          'start': { 'line': 0, 'character': 0 },
+          'end': { 'line': 1, 'character': 7 },
+        }
+      } ] ) )

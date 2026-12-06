@@ -15,11 +15,14 @@
 # You should have received a copy of the GNU General Public License
 # along with ycmd.  If not, see <http://www.gnu.org/licenses/>.
 
-from hamcrest import ( assert_that,
+from hamcrest import ( all_of,
+                       assert_that,
                        contains_exactly,
                        contains_inanyorder,
+                       contains_string,
                        has_entries,
-                       has_entry )
+                       has_entry,
+                       starts_with )
 from pprint import pformat
 from unittest import TestCase
 import json
@@ -157,10 +160,15 @@ class DiagnosticsTest( TestCase ):
                                  line_num = 15,
                                  column_num = 13 )
 
+    # rustc's full rendered output is used, rather than just the message
     results = app.post_json( '/detailed_diagnostic', request_data ).json
     assert_that( results, has_entry(
         'message',
-        'no field `build_` on type `test::Builder`\nunknown field [E0609]' ) )
+        all_of(
+          starts_with(
+            'error[E0609]: no field `build_` on type `test::Builder`' ),
+          contains_string( '--> src/main.rs:15:13' ),
+          contains_string( 'unknown field' ) ) ) )
 
 
   @SharedYcmd

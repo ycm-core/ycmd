@@ -15,7 +15,9 @@
 # You should have received a copy of the GNU General Public License
 # along with ycmd.  If not, see <http://www.gnu.org/licenses/>.
 
-from hamcrest import ( assert_that,
+from hamcrest import ( all_of,
+                       assert_that,
+                       contains_string,
                        has_item,
                        contains_exactly,
                        contains_inanyorder,
@@ -23,12 +25,14 @@ from hamcrest import ( assert_that,
                        equal_to,
                        has_entries,
                        has_entry,
-                       matches_regexp )
+                       matches_regexp,
+                       starts_with )
 from unittest.mock import patch
 from unittest import TestCase
 from pprint import pformat
 import itertools
 import os
+import time
 import requests
 
 from ycmd import handlers
@@ -105,8 +109,15 @@ def RunFixItTest( app, test ):
     test_no_expect.pop( 'expect' )
     response = RunTest( app, test_no_expect )
     request = test[ 'request' ]
+    chosen = test[ 'chosen_fixit' ]
+    if isinstance( chosen, str ):
+      # Choose by title, as the order and set of assists vary between
+      # rust-analyzer versions
+      titles = [ fixit[ 'text' ] for fixit in response[ 'fixits' ] ]
+      assert chosen in titles, f'{ chosen } not in { titles }'
+      chosen = titles.index( chosen )
     request.update( {
-      'fixit': response[ 'fixits' ][ test[ 'chosen_fixit' ] ]
+      'fixit': response[ 'fixits' ][ chosen ]
     } )
     test[ 'route' ] = '/resolve_fixit'
   RunTest( app, test )
@@ -190,7 +201,8 @@ class SubcommandsTest( TestCase ):
     subcommands_data = BuildRequest( completer_target = 'rust' )
 
     assert_that( app.post_json( '/defined_subcommands', subcommands_data ).json,
-                 contains_inanyorder( 'FixIt',
+                 contains_inanyorder( 'ExpandMacro',
+                                      'FixIt',
                                       'Format',
                                       'GetDoc',
                                       'GetType',
@@ -206,6 +218,7 @@ class SubcommandsTest( TestCase ):
                                       'GoToType',
                                       'CallHierarchy',
                                       'ResolveCallHierarchyItem',
+                                      'RebuildProcMacros',
                                       'RefactorRename',
                                       'RestartServer' ) )
 
@@ -245,6 +258,8 @@ class SubcommandsTest( TestCase ):
     Test( app, 'GoToReferences', [] )
     Test( app, 'CallHierarchy', [] )
     Test( app, 'RefactorRename', [ 'test' ] )
+    Test( app, 'ExpandMacro', [] )
+    Test( app, 'RebuildProcMacros', [] )
 
 
   @WithRetry()
@@ -364,11 +379,21 @@ class SubcommandsTest( TestCase ):
       },
       'expect': {
         'response': requests.codes.ok,
-        'data': has_entry( 'detailed_info',
+        'data': has_entries( {
+          'detailed_info': '\n'
+                           '```rust\n'
                            'common::test\n'
+                           '```\n'
+                           '\n'
+                           '```rust\n'
                            'pub fn create_universe()\n'
+                           '```\n'
+                           '\n'
                            '---\n'
-                           'Be careful when using that function' ),
+                           '\n'
+                           'Be careful when using that function',
+          'filetype': 'markdown'
+        } ),
       }
     } )
 
@@ -561,12 +586,26 @@ class SubcommandsTest( TestCase ):
   def test_Subcommands_FixIt_Basic( self, app ):
     filepath = PathToTestFile( 'common', 'src', 'main.rs' )
 
+    # The 'mut' FixIt comes from cargo check's diagnostics, so wait for them
+    contents = ReadFile( filepath )
+    for _ in range( 120 ):
+      diags = app.post_json( '/event_notification', BuildRequest(
+        event_name = 'FileReadyToParse',
+        contents = contents,
+        filepath = filepath,
+        filetype = 'rust' ) ).json
+      if any( '[E0384]' in diag[ 'text' ] for diag in diags ):
+        break
+      time.sleep( 0.5 )
+    else:
+      raise AssertionError( 'Timed out waiting for cargo check diagnostics' )
+
     for line, column, choice, chunks in [
-      ( 18, 2, 4, [
+      ( 18, 2, 'Change visibility to pub(crate)', [
         ChunkMatcher( 'pub(crate) ',
                       LocationMatcher( filepath, 18, 1 ),
                       LocationMatcher( filepath, 18, 1 ) ) ] ),
-      ( 27, 5, 0, [
+      ( 26, 9, 'consider making this binding mutable: `mut `', [
         ChunkMatcher( 'mut ',
                       LocationMatcher( filepath, 26, 9 ),
                       LocationMatcher( filepath, 26, 9 ) ) ] ),
@@ -590,6 +629,66 @@ class SubcommandsTest( TestCase ):
             } )
           },
         } )
+
+
+  @WithRetry()
+  @IsolatedYcmd()
+  def test_Subcommands_ExpandMacro( self, app ):
+    filepath = PathToTestFile( 'macro', 'src', 'main.rs' )
+    StartRustCompleterServerInDirectory( app, filepath )
+
+    # On the mock! invocation
+    RunTest( app, {
+      'description': 'ExpandMacro expands the macro under the cursor',
+      'request': {
+        'command': 'ExpandMacro',
+        'line_num': 14,
+        'column_num': 9,
+        'filepath': filepath,
+      },
+      'expect': {
+        'response': requests.codes.ok,
+        'data': has_entry( 'detailed_info', all_of(
+          starts_with( '// Recursive expansion of mock! macro\n' ),
+          contains_string( 'MockFooStruct' ) ) ),
+      }
+    } )
+
+    # Not on a macro
+    RunTest( app, {
+      'description': 'ExpandMacro reports when there is no macro',
+      'request': {
+        'command': 'ExpandMacro',
+        'line_num': 5,
+        'column_num': 4,
+        'filepath': filepath,
+      },
+      'expect': {
+        'response': requests.codes.internal_server_error,
+        'data': ErrorMatcher( RuntimeError, 'No macro expansion available.' ),
+      }
+    } )
+
+
+  @WithRetry()
+  @IsolatedYcmd()
+  def test_Subcommands_RebuildProcMacros( self, app ):
+    filepath = PathToTestFile( 'macro', 'src', 'main.rs' )
+    StartRustCompleterServerInDirectory( app, filepath )
+
+    RunTest( app, {
+      'description': 'RebuildProcMacros succeeds',
+      'request': {
+        'command': 'RebuildProcMacros',
+        'line_num': 1,
+        'column_num': 1,
+        'filepath': filepath,
+      },
+      'expect': {
+        'response': requests.codes.ok,
+        'data': has_entry( 'message', 'Rebuilt proc macros' ),
+      }
+    } )
 
 
   @IsolatedYcmd()

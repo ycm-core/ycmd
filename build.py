@@ -89,14 +89,14 @@ DYNAMIC_PYTHON_LIBRARY_REGEX = """
   )$
 """
 
-JDTLS_REQUIRED_JAVA_VERSION = 21
-JDTLS_MILESTONE = '1.51.0'
-JDTLS_BUILD_STAMP = '202510022025'
+JDTLS_REQUIRED_JAVA_VERSION = 25
+JDTLS_MILESTONE = '1.63.0'
+JDTLS_BUILD_STAMP = '202610191322'
 JDTLS_SHA256 = (
-  '8a59372117881bf5bdc0220f2254472846b88137c058f344b00a7d41427745a1'
+  'b1f2abe0b3cccb462cf64fb4a5587c7d09df60cf8be7748b152cbd89d018bdc4'
 )
 
-DEFAULT_RUST_TOOLCHAIN = '1.91.1'
+DEFAULT_RUST_TOOLCHAIN = '1.100.1'
 RUST_ANALYZER_DIR = p.join( DIR_OF_THIRD_PARTY, 'rust-analyzer' )
 
 BUILD_ERROR_MESSAGE = (
@@ -466,6 +466,11 @@ def ParseArguments():
   parser.add_argument( '--clang-completer', action = 'store_true',
                        help = 'Enable C-family semantic completion engine '
                               'through libclang.' )
+  parser.add_argument( '--no-clang-completer',
+                       action = 'store_true',
+                       help = 'Disable C-family semantic completion engine '
+                              'through libclang. Useful with --all, e.g. if '
+                              'you only use clangd.' )
   parser.add_argument( '--clangd-completer', action = 'store_true',
                        help = 'Enable C-family semantic completion engine '
                               'through clangd lsp server.(EXPERIMENTAL)' )
@@ -601,6 +606,14 @@ def ParseArguments():
     raise InstallationFailed(
       'ERROR: you can\'t pass --system-libclang without also passing '
       '--clang-completer or --all as well.' )
+
+  if args.no_clang_completer and args.clang_completer:
+    raise InstallationFailed(
+      'ERROR: you can\'t pass both --clang-completer and --no-clang-completer' )
+
+  if args.no_clang_completer and args.system_libclang:
+    raise InstallationFailed(
+      'ERROR: you can\'t pass both --system-libclang and --no-clang-completer' )
   return args
 
 
@@ -633,8 +646,9 @@ def GetCmakeCommonArgs( args ):
 
 def GetCmakeArgs( parsed_args ):
   cmake_args = []
-  if parsed_args.clang_completer or parsed_args.all_completers:
-    cmake_args.append( '-DUSE_CLANG_COMPLETER=ON' )
+  if not parsed_args.no_clang_completer:
+    if parsed_args.clang_completer or parsed_args.all_completers:
+      cmake_args.append( '-DUSE_CLANG_COMPLETER=ON' )
 
   if parsed_args.clang_tidy:
     cmake_args.append( '-DUSE_CLANG_TIDY=ON' )
@@ -967,7 +981,7 @@ def EnableGoCompleter( args ):
   new_env.pop( 'GOROOT', None )
   new_env[ 'GOBIN' ] = p.join( new_env[ 'GOPATH' ], 'bin' )
 
-  gopls = 'golang.org/x/tools/gopls@v0.20.0'
+  gopls = 'golang.org/x/tools/gopls@v0.24.0'
   CheckCall( [ go, 'install', gopls ],
              env = new_env,
              quiet = args.quiet,

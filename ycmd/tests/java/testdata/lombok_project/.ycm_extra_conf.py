@@ -11,7 +11,6 @@ def Settings( **kwargs ):
     raise RuntimeError( "No lombok jar located at " + PATH_TO_LOMBOK )
 
   jvm_args = [
-    '-noverify',
     '-Xmx1G',
     '-XX:+UseG1GC',
     '-XX:+UseStringDeduplication',

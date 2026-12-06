@@ -48,6 +48,25 @@ class DiagnosticsTest( TestCase ):
     assert_that(
       app.post_json( '/event_notification', event_data ).json,
       contains_inanyorder(
+        # TypeScript 6 is strict by default
+        has_entries( {
+          'kind': 'ERROR',
+          'text': "Parameter 'foo' implicitly has an 'any' type.",
+          'location': LocationMatcher( filepath, 6, 5 ),
+          'location_extent': RangeMatcher( filepath, ( 6, 5 ), ( 6, 8 ) ),
+          'ranges': contains_exactly(
+            RangeMatcher( filepath, ( 6, 5 ), ( 6, 8 ) ) ),
+          'fixit_available': True
+        } ),
+        has_entries( {
+          'kind': 'ERROR',
+          'text': "Parameter 'bar' implicitly has an 'any' type.",
+          'location': LocationMatcher( filepath, 7, 5 ),
+          'location_extent': RangeMatcher( filepath, ( 7, 5 ), ( 7, 8 ) ),
+          'ranges': contains_exactly(
+            RangeMatcher( filepath, ( 7, 5 ), ( 7, 8 ) ) ),
+          'fixit_available': True
+        } ),
         has_entries( {
           'kind': 'ERROR',
           'text': "Property 'm' does not exist on type 'Foo'.",
@@ -65,6 +84,15 @@ class DiagnosticsTest( TestCase ):
           'ranges': contains_exactly(
             RangeMatcher( filepath, ( 32, 5 ), ( 32, 22 ) ) ),
           'fixit_available': True
+        } ),
+        has_entries( {
+          'kind': 'ERROR',
+          'text': 'Expected 1-2 arguments, but got 0.',
+          'location': LocationMatcher( filepath, 34, 5 ),
+          'location_extent': RangeMatcher( filepath, ( 34, 5 ), ( 34, 10 ) ),
+          'ranges': contains_exactly(
+            RangeMatcher( filepath, ( 34, 5 ), ( 34, 10 ) ) ),
+          'fixit_available': False
         } ),
         has_entries( {
           'kind': 'ERROR',

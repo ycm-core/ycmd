@@ -44,10 +44,13 @@ from ycmd.tests.test_utils import ( BuildRequest,
                                     ChunkMatcher,
                                     DummyCompleter,
                                     LocationMatcher,
-                                    RangeMatcher )
+                                    RangeMatcher,
+                                    UnixOnly )
 from ycmd.tests.language_server import IsolatedYcmd, PathToTestFile
 from ycmd import handlers, utils, responses
 import os
+import subprocess
+import sys
 
 
 class MockCompleter( lsc.LanguageServerCompleter, DummyCompleter ):
@@ -737,21 +740,22 @@ class LanguageServerCompleterTest( TestCase ):
 
 
   @IsolatedYcmd()
-  def test_LanguageServerCompleter_RejectWorkspaceConfigurationRequest(
+  def test_LanguageServerCompleter_WorkspaceConfigurationRequest_NullDefault(
       self, app ):
     completer = MockCompleter()
-    notification = {
+    request = {
       'jsonrpc': '2.0',
       'method': 'workspace/configuration',
       'id': 1234,
       'params': {
-        'items': [ { 'section': 'whatever' } ]
+        'items': [ { 'section': 'whatever' }, { 'section': 'other' } ]
       }
     }
     with patch( 'ycmd.completers.language_server.'
-                'language_server_protocol.Reject' ) as reject:
-      completer.GetConnection()._DispatchMessage( notification )
-      reject.assert_called_with( notification, lsp.Errors.MethodNotFound )
+                'language_server_protocol.Accept' ) as accept:
+      completer.GetConnection()._DispatchMessage( request )
+      # One null per requested item, per the LSP spec
+      accept.assert_called_with( request, [ None, None ] )
 
 
   @IsolatedYcmd()
@@ -842,6 +846,65 @@ class LanguageServerCompleterTest( TestCase ):
               False
             )
           )
+
+
+  @IsolatedYcmd()
+  def test_LanguageServerCompleter_GetCompletions_NullItemsNoError( self, app ):
+    completer = MockCompleter()
+    request_data = RequestWrap( BuildRequest() )
+    # Illegal per the protocol, but some servers do it.
+    complete_response = { 'result': { 'isIncomplete': False, 'items': None } }
+    with patch.object( completer, '_is_completion_provider', True ):
+      with patch.object( completer.GetConnection(),
+                         'GetResponse',
+                         side_effect = [ complete_response ] ):
+        assert_that(
+          completer.ComputeCandidatesInner( request_data, 1 ),
+          contains_exactly(
+            empty(),
+            False
+          )
+        )
+
+
+  @IsolatedYcmd()
+  def test_LanguageServerCompleter_GetCompletions_InsertReplaceEditIgnored(
+      self, app ):
+    completer = MockCompleter()
+    request_data = RequestWrap( BuildRequest() )
+
+    # We don't advertise insertReplaceSupport, but some servers send an
+    # InsertReplaceEdit anyway. We fall back to the insertText.
+    edit_range = {
+      'start': { 'line': 0, 'character': 0 },
+      'end': { 'line': 0, 'character': 0 },
+    }
+    completion_response = { 'result': [ {
+      'label': 'test',
+      'insertText': 'testing',
+      'textEdit': {
+        'newText': 'not_this',
+        'insert': edit_range,
+        'replace': edit_range,
+      }
+    } ] }
+
+    resolve_responses = [
+      { 'result': { 'label': 'test' } },
+    ]
+
+    with patch.object( completer, '_is_completion_provider', True ):
+      with patch.object( completer.GetConnection(),
+                         'GetResponse',
+                         side_effect = [ completion_response ] +
+                                       resolve_responses ):
+        assert_that(
+          completer.ComputeCandidatesInner( request_data, 1 ),
+          contains_exactly(
+            has_items( has_entries( { 'insertion_text': 'testing' } ) ),
+            False
+          )
+        )
 
 
   @IsolatedYcmd()
@@ -1224,6 +1287,116 @@ class LanguageServerCompleterTest( TestCase ):
 
 
   @IsolatedYcmd()
+  def test_LanguageServerCompleter_PullDiagnostics( self, app ):
+    completer = MockCompleter()
+    filepath = os.path.realpath( '/foo' )
+    uri = lsp.FilePathToUri( filepath )
+    request_data = RequestWrap( BuildRequest( line_num = 1,
+                                              column_num = 1,
+                                              filepath = filepath,
+                                              contents = 'line\n' ) )
+    connection = completer.GetConnection()
+
+    def Body( message ):
+      return lsp.Parse( message.split( b'\r\n\r\n', 1 )[ 1 ] )
+
+    diag = {
+      'range': {
+        'start': { 'line': 0, 'character': 0 },
+        'end': { 'line': 0, 'character': 4 }
+      },
+      'severity': 2,
+      'message': 'Pulled warning'
+    }
+    diags_matcher = contains_exactly( has_entries( {
+      'kind': 'WARNING',
+      'text': 'Pulled warning',
+      'location': LocationMatcher( filepath, 1, 1 ),
+    } ) )
+
+    with patch.object( completer, '_ServerIsInitialized', return_value = True ):
+      completer.OnFileReadyToParse( request_data )
+      completer._HandleInitializeInPollThread( {
+        'result': { 'capabilities': { 'diagnosticProvider': {
+          'interFileDependencies': False,
+          'workspaceDiagnostics': False,
+        } } }
+      } )
+
+      with patch.object( connection, 'GetResponseAsync' ) as get_response:
+        # First pull: no previous result id
+        completer.OnFileReadyToParse( request_data )
+        _, message, handler = get_response.call_args[ 0 ]
+        assert_that( Body( message ), has_entries( {
+          'method': 'textDocument/diagnostic',
+          'params': { 'textDocument': { 'uri': uri } }
+        } ) )
+
+        # A full report is delivered via the message poll...
+        handler( None, { 'result': { 'kind': 'full',
+                                     'resultId': '1',
+                                     'items': [ diag ] } } )
+        assert_that(
+          completer.PollForMessages( request_data ),
+          contains_exactly( has_entries( {
+            'diagnostics': diags_matcher,
+            'filepath': filepath
+          } ) )
+        )
+
+        # ... and is returned synchronously from subsequent parses, which send
+        # the previous result id.
+        assert_that( completer.OnFileReadyToParse( request_data ),
+                     diags_matcher )
+        _, message, handler = get_response.call_args[ 0 ]
+        assert_that( Body( message )[ 'params' ],
+                     has_entries( { 'previousResultId': '1' } ) )
+
+        # An unchanged report keeps the existing diagnostics, but updates the
+        # result id. Nothing is sent to the client.
+        handler( None, { 'result': { 'kind': 'unchanged', 'resultId': '2' } } )
+        assert connection._notifications.empty()
+        assert_that( completer.OnFileReadyToParse( request_data ),
+                     diags_matcher )
+        _, message, handler = get_response.call_args[ 0 ]
+        assert_that( Body( message )[ 'params' ],
+                     has_entries( { 'previousResultId': '2' } ) )
+
+        # Errors and aborted requests are ignored.
+        handler( None, { 'error': { 'code': -32603, 'message': 'oops' } } )
+        handler( None, None )
+        assert connection._notifications.empty()
+        assert_that( completer.OnFileReadyToParse( request_data ),
+                     diags_matcher )
+
+        # Closing the file forgets the result id.
+        completer._PurgeFileFromServer( filepath )
+        assert_that( completer._pull_diagnostics_result_ids,
+                     is_not( has_key( uri ) ) )
+
+
+  @IsolatedYcmd()
+  def test_LanguageServerCompleter_PullDiagnostics_NotSupported( self, app ):
+    completer = MockCompleter()
+    filepath = os.path.realpath( '/foo' )
+    request_data = RequestWrap( BuildRequest( line_num = 1,
+                                              column_num = 1,
+                                              filepath = filepath,
+                                              contents = 'line\n' ) )
+
+    with patch.object( completer, '_ServerIsInitialized', return_value = True ):
+      completer.OnFileReadyToParse( request_data )
+      completer._HandleInitializeInPollThread( {
+        'result': { 'capabilities': {} }
+      } )
+
+      with patch.object( completer.GetConnection(),
+                         'GetResponseAsync' ) as get_response:
+        completer.OnFileReadyToParse( request_data )
+        get_response.assert_not_called()
+
+
+  @IsolatedYcmd()
   def test_LanguageServerCompleter_Diagnostics_NoLimitToNumberOfDiagnostics(
       self, app ):
     completer = MockCompleter( { 'max_diagnostics_to_display': 0 } )
@@ -1576,3 +1749,78 @@ class LanguageServerCompleterTest( TestCase ):
     # Point to the right of range.
     # +1 because diags are half-open ranges.
     _Check_Distance( ( 3, 8 ), ( 0, 2 ), ( 3, 5 ) , 4 )
+
+
+  @IsolatedYcmd()
+  def test_LanguageServerCompleter_EditorFormattingOptions( self, app ):
+    completer = MockCompleter()
+    filepath = os.path.abspath( '/foo' )
+    uri = lsp.FilePathToUri( filepath )
+    options = { 'tab_size': 2, 'insert_spaces': True }
+
+    assert_that( completer.EditorFormattingOptions( uri ), equal_to( None ) )
+
+    # Remembered from a command request
+    request_data = RequestWrap( BuildRequest( filepath = filepath,
+                                              options = dict( options ) ) )
+    with patch.object( completer,
+                       'GetSubcommandsMap',
+                       return_value = { 'Cmd': lambda *args: None } ):
+      completer.OnUserCommand( [ 'Cmd' ], request_data )
+    assert_that( completer.EditorFormattingOptions( uri ), equal_to( options ) )
+    assert_that( completer.EditorFormattingOptions(
+                   lsp.FilePathToUri( os.path.abspath( '/bar' ) ) ),
+                 equal_to( None ) )
+    assert_that( completer.EditorFormattingOptions( None ), equal_to( None ) )
+
+    # It's a copy, as Format consumes the request's options
+    request_data[ 'options' ].clear()
+    assert_that( completer.EditorFormattingOptions( uri ), equal_to( options ) )
+
+    # Forgotten if the latest request for the file didn't have any
+    completer.ResolveFixit( RequestWrap( BuildRequest(
+      filepath = filepath,
+      fixit = { 'chunks': [] } ) ) )
+    assert_that( completer.EditorFormattingOptions( uri ), equal_to( None ) )
+
+
+  @patch( 'ycmd.completers.language_server.language_server_completer.'
+          'SERVER_EXIT_TIMEOUT', 0.5 )
+  def test_StopServerProcess_ExitsCleanly( self ):
+    handle = subprocess.Popen( [ sys.executable, '-c', 'pass' ] )
+    with patch.object( handle, 'terminate' ) as terminate:
+      lsc._StopServerProcess( handle, 'test' )
+      terminate.assert_not_called()
+    assert_that( handle.poll(), equal_to( 0 ) )
+
+
+  @patch( 'ycmd.completers.language_server.language_server_completer.'
+          'SERVER_EXIT_TIMEOUT', 0.5 )
+  def test_StopServerProcess_Terminated( self ):
+    # A server which doesn't exit when asked is terminated
+    handle = subprocess.Popen( [ sys.executable,
+                                 '-c',
+                                 'import time; time.sleep( 60 )' ] )
+    with patch.object( handle, 'kill', wraps = handle.kill ) as kill:
+      lsc._StopServerProcess( handle, 'test' )
+      kill.assert_not_called()
+    assert_that( handle.poll(), is_not( None ) )
+
+
+  @UnixOnly
+  @patch( 'ycmd.completers.language_server.language_server_completer.'
+          'SERVER_EXIT_TIMEOUT', 0.5 )
+  def test_StopServerProcess_Killed( self ):
+    # A server which ignores SIGTERM too is killed
+    handle = subprocess.Popen( [
+      sys.executable,
+      '-c',
+      'import signal, sys, time\n'
+      'signal.signal( signal.SIGTERM, signal.SIG_IGN )\n'
+      'print( "ready", flush = True )\n'
+      'time.sleep( 60 )' ], stdout = subprocess.PIPE )
+    # Wait until it's ignoring SIGTERM
+    handle.stdout.readline()
+    lsc._StopServerProcess( handle, 'test' )
+    assert_that( handle.poll(), equal_to( -9 ) )
+    handle.stdout.close()

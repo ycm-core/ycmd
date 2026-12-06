@@ -634,9 +634,8 @@ class GetCompletionsTest( TestCase ):
                                '\n'
                                f'Multiple lines of description here.{ nl }'
                                f'{ nl }'
-                               f' *  **Parameters:**{ nl }'
-                               f'    { nl }'
-                               f'     *  **s** a string'
+                               f'* **Parameters:**{ nl }'
+                               f'  * **s** a string'
             }
           ),
         'errors': empty(),
@@ -675,9 +674,8 @@ class GetCompletionsTest( TestCase ):
                                  '\n'
                                  f'Multiple lines of description here.{ nl }'
                                  f'{ nl }'
-                                 f' *  **Parameters:**{ nl }'
-                                 f'    { nl }'
-                                 f'     *  **s** a string'
+                                 f'* **Parameters:**{ nl }'
+                                 f'  * **s** a string'
               }
             ),
           ),
@@ -901,7 +899,7 @@ class GetCompletionsTest( TestCase ):
         'data': has_entries( {
           'completion_start_column': 4,
           'completions': has_item(
-            CompletionEntryMatcher( 'Override', None, {
+            CompletionEntryMatcher( 'Override ', None, {
               'kind': 'Interface',
               'menu_text': 'Override - java.lang',
             } )

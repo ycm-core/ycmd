@@ -208,6 +208,10 @@ class ServerFileState:
     self.state = ServerFileState.CLOSED
     self.checksum = None
     self.contents = ''
+    # LSP position of the end of the contents the server had before the most
+    # recent change. Used to send whole-document changes as a range replacement
+    # to servers which require incremental sync.
+    self.previous_end_position = EndPosition( '' )
 
 
   def GetDirtyFileAction( self, contents ):
@@ -259,6 +263,7 @@ class ServerFileState:
     self.checksum = new_checksum
     self.version = self.version + 1
     self.state = ServerFileState.OPEN
+    self.previous_end_position = EndPosition( self.contents )
     self.contents = contents
 
     return action
@@ -308,6 +313,9 @@ def Initialize( request_id,
       'didChangeWatchedFiles': {
         'dynamicRegistration': True
       },
+      'diagnostics': {
+        'refreshSupport': False
+      },
       'workspaceEdit': { 'documentChanges': True, },
       'symbol': {
         'symbolKind': {
@@ -315,6 +323,7 @@ def Initialize( request_id,
         }
       },
       'workspaceFolders': True,
+      'configuration': True,
     },
     'textDocument': {
       'codeAction': {
@@ -392,6 +401,10 @@ def Initialize( request_id,
       },
       'synchronization': {
         'didSave': True
+      },
+      'diagnostic': {
+        'dynamicRegistration': False,
+        'relatedDocumentSupport': False
       },
       'inlay_hint': {
       }
@@ -481,26 +494,33 @@ def DidChangeConfiguration( config ):
   } )
 
 
-def DidOpenTextDocument( file_state, file_types, file_contents ):
+def DidOpenTextDocument( file_state, language_id, file_contents ):
   return BuildNotification( 'textDocument/didOpen', {
     'textDocument': {
       'uri': FilePathToUri( file_state.filename ),
-      'languageId': '/'.join( file_types ),
+      'languageId': language_id,
       'version': file_state.version,
       'text': file_contents
     }
   } )
 
 
-def DidChangeTextDocument( file_state, file_contents ):
+def DidChangeTextDocument( file_state, file_contents, incremental = False ):
+  change = { 'text': file_contents }
+  if incremental:
+    # We don't compute diffs, but servers using incremental sync can (and do)
+    # reject changes without a range, so replace the whole previous document.
+    change[ 'range' ] = {
+      'start': { 'line': 0, 'character': 0 },
+      'end': file_state.previous_end_position,
+    }
+
   return BuildNotification( 'textDocument/didChange', {
     'textDocument': {
       'uri': FilePathToUri( file_state.filename ),
       'version': file_state.version,
     },
-    'contentChanges': [
-      { 'text': file_contents },
-    ]
+    'contentChanges': [ change ]
   } )
 
 
@@ -791,6 +811,16 @@ def _BuildMessageData( message ):
 def Parse( data ):
   """Reads the raw language server message payload into a Python dictionary"""
   return json.loads( ToUnicode( data ) )
+
+
+def EndPosition( contents ):
+  """Returns the LSP Position (0-based line, UTF-16 code units) of the end of
+  |contents|."""
+  last_line = contents[ contents.rfind( '\n' ) + 1 : ]
+  return {
+    'line': contents.count( '\n' ),
+    'character': len( last_line.encode( 'utf-16-le' ) ) // 2,
+  }
 
 
 def CodepointsToUTF16CodeUnits( line_value, codepoint_offset ):

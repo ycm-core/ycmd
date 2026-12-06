@@ -187,6 +187,10 @@ def RunFixItTest( app,
   unresolved_fixits = RunTest( app, test )
   resolved_fixits = { 'fixits': [] }
   for unresolved_fixit in unresolved_fixits[ 'fixits' ]:
+    if unresolved_fixit[ 'text' ] == 'Ignore compiler problem(s)':
+      # Resolving this one changes the project's settings on disk (and so
+      # the diagnostics every later test sees), rather than returning an edit
+      continue
     test[ 'request' ][ 'fixit' ] = unresolved_fixit
     test[ 'route' ] = '/resolve_fixit'
     result = RunTest( app, test )
@@ -343,7 +347,8 @@ class SubcommandsTest( TestCase ):
 
     assert_that( response, has_entry( 'detailed_info',
       'Return runtime debugging info. Useful for finding the '
-      'actual code which is useful.' ) )
+      'actual code which is useful.\n'
+      f'Source: *[Test]({ lsp.FilePathToUri( filepath ) }#17)*' ) )
 
 
   @WithRetry()
@@ -369,7 +374,8 @@ class SubcommandsTest( TestCase ):
     assert_that( response, has_entry( 'detailed_info',
       'This is the actual code that matters. This concrete '
       'implementation is the equivalent of the main function '
-      'in other languages' ) )
+      'in other languages\n'
+      f'Source: *[Test]({ lsp.FilePathToUri( filepath ) }#9)*' ) )
 
 
   @WithRetry()
@@ -1123,7 +1129,8 @@ class SubcommandsTest( TestCase ):
                                       'com',
                                       'test',
                                       'Wibble.java' )
-        wibble_text = 'package com.test;{0}{0}public {1} Wibble {{{0}{0}}}{0}'
+        wibble_text = ( 'package com.test;{0}{0}/**{0} * Wibble{0} */{0}'
+                        'public {1} Wibble {{{0}{0}}}{0}' )
         filepath = PathToTestFile( 'simple_eclipse_project',
                                    'src',
                                    'com',
@@ -1179,7 +1186,8 @@ class SubcommandsTest( TestCase ):
               'kind': 'quickfix',
               'chunks': contains_exactly(
                 ChunkMatcher(
-                  'package com.test;\n\npublic record Wibble() {\n\n}\n',
+                  'package com.test;\n\n/**\n * Wibble\n */\n'
+                  'public record Wibble() {\n\n}\n',
                   LocationMatcher( wibble_path, 1, 1 ),
                   LocationMatcher( wibble_path, 1, 1 ) ),
               ),
@@ -1311,6 +1319,35 @@ class SubcommandsTest( TestCase ):
 
     RunFixItTest( app, 'FixIts can change lines as well as add them',
                   filepath, 27, 12, fixits )
+
+
+  @SharedYcmd
+  def test_Subcommands_FixIt_UsesEditorFormattingOptions( self, app ):
+    filepath = PathToTestFile( 'simple_eclipse_project',
+                               'src',
+                               'com',
+                               'test',
+                               'TestFactory.java' )
+
+    # jdt.ls asks for the formatting options via workspace/configuration, and
+    # we answer with the ones the editor sent with the request
+    fixits = has_entries( {
+      'fixits': has_item(
+        has_entries( {
+          'text': 'Generate toString()',
+          'chunks': contains_exactly(
+            ChunkMatcher( '\n\n  @Override\n  public String toString() {'
+                          '\n\treturn "TestFactory []";\n  }',
+                          LocationMatcher( filepath, 32, 4 ),
+                          LocationMatcher( filepath, 32, 4 ) ),
+          ),
+        } ),
+      )
+    } )
+
+    RunFixItTest( app, 'FixIts use the editor\'s formatting options',
+                  filepath, 27, 12, fixits,
+                  { 'options': { 'tab_size': 4, 'insert_spaces': False } } )
 
 
   @SharedYcmd
@@ -1639,9 +1676,6 @@ class SubcommandsTest( TestCase ):
               '    return tésting_with_unicøde.a_test;\n'
               '  }\n\n\n'
               '  private void doUnicødeTes(String test2) {\n'
-              '    // TODO Auto-generated method stub\n'
-              '    throw new UnsupportedOperationException('
-              '"Unimplemented method \'doUnicødeTes\'");\n'
               '}\n\n\n  ',
                           LocationMatcher( TEST_JAVA, 13, 10 ),
                           LocationMatcher( TEST_JAVA, 20, 3 ) ),
@@ -2212,14 +2246,6 @@ class SubcommandsTest( TestCase ):
             'column_num': 22 } ),
           has_entries( {
             'filepath': TESTLAUNCHER_JAVA,
-            'line_num': 27,
-            'column_num': 22 } ),
-          has_entries( {
-            'filepath': TESTLAUNCHER_JAVA,
-            'line_num': 28,
-            'column_num':  5 } ),
-          has_entries( {
-            'filepath': TESTLAUNCHER_JAVA,
             'line_num': 28,
             'column_num':  5 } ),
           has_entries( {
@@ -2643,13 +2669,6 @@ class SubcommandsTest( TestCase ):
             'kind': 'Method',
             'name': 'f() : int'
           } ),
-          has_entries( {
-            'locations': contains_exactly(
-                           LocationMatcher( filepath, 12, 12 ),
-                           LocationMatcher( filepath, 12, 18 ) ),
-            'kind': 'Method',
-            'name': 'f() : int'
-          } ),
         ),
         requests.codes.ok ],
       [ ( filepath, 7, 14 ),
@@ -2666,15 +2685,6 @@ class SubcommandsTest( TestCase ):
     for location, response, code in [
       [ ( filepath, 7, 14 ),
         contains_inanyorder(
-          # Once again JDT repeats items...
-          has_entries( {
-            'locations': contains_exactly(
-                           LocationMatcher( filepath, 12, 12 ),
-                           LocationMatcher( filepath, 12, 18 ) ),
-            'root_location': LocationMatcher( filepath, 11, 3 ),
-            'name': 'g() : int',
-            'kind': 'Method'
-          } ),
           has_entries( {
             'locations': contains_exactly(
                            LocationMatcher( filepath, 12, 12 ),
