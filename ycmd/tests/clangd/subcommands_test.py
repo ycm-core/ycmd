@@ -887,6 +887,8 @@ class SubcommandsTest( TestCase ):
           ( 'virtual.cpp', 5, 8 ),
           ( 'virtual.cpp', 13, 8, ),
           ( 'virtual.cpp', 9, 8 ),
+          # clangd 23 also finds indirect subclasses
+          ( 'virtual.cpp', 14, 8 ),
       ] },
       { 'req': ( 'virtual.cpp', 2, 15 ),
         'res': [
@@ -900,6 +902,8 @@ class SubcommandsTest( TestCase ):
           ( 'virtual.cpp', 5, 8 ),
           ( 'virtual.cpp', 13, 8, ),
           ( 'virtual.cpp', 9, 8 ),
+          # clangd 23 also finds indirect subclasses
+          ( 'virtual.cpp', 14, 8 ),
       ] },
       { 'req': ( 'virtual.cpp', 10, 15 ),
         'res': 'Cannot jump to location' },
@@ -1103,20 +1107,20 @@ class SubcommandsTest( TestCase ):
         # from local file
         [ { 'line_num': 5, 'column_num': 10 },
           has_entry( 'detailed_info', equal_to(
-            'function docstring_int_main_TU_file\n\n→ void\ndocstring\n\n'
+            'function docstring_int_main_TU_file\n\n→ void\n\ndocstring\n\n'
             'void docstring_int_main_TU_file()' ) ),
           requests.codes.ok ],
         # from header
         [ { 'line_num': 6, 'column_num': 10 },
           has_entry( 'detailed_info', equal_to(
-            'function docstring_from_header_file\nprovided by "docstring.h"'
-            '\n\n→ void\ndocstring\n\n'
+            'function docstring_from_header_file\n\nprovided by "docstring.h"'
+            '\n\n→ void\n\ndocstring\n\n'
             'void docstring_from_header_file()' ) ),
           requests.codes.ok ],
         # no docstring
         [ { 'line_num': 7, 'column_num': 7 },
           has_entry( 'detailed_info', equal_to(
-            'variable x\n\nType: int\nValue = 3\n\n'
+            'variable x\n\nType: int\n\nValue = 3\n\n'
             '// In docstring_int_main_TU_file\nint x = 3' ) ),
           requests.codes.ok ],
         # no hover

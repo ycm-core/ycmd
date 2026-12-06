@@ -30,41 +30,43 @@ if ( USE_CLANG_COMPLETER AND
      NOT PATH_TO_LLVM_ROOT AND
      NOT EXTERNAL_LIBCLANG_PATH )
 
-  set( CLANG_VERSION 21.1.3 )
+  set( CLANG_VERSION 23.1.7 )
 
   if ( APPLE )
     if ( "${CMAKE_SYSTEM_PROCESSOR}" STREQUAL "arm64" )
       set( LIBCLANG_DIRNAME "libclang-${CLANG_VERSION}-arm64-apple-darwin" )
       set( LIBCLANG_SHA256
-           "acf660b4ad97245699c6f1ec295f85cdce022751e7358c85ab522de97d3b016a" )
+           "3239827b19772e250c9559c0750f11a3a292d74afe3842af94a204f4176e9185" )
     else()
       set( LIBCLANG_DIRNAME "libclang-${CLANG_VERSION}-x86_64-apple-darwin" )
       set( LIBCLANG_SHA256
-           "0392dac547a68a367ffbabfac4a3d5d4a948a080717e510ab070f2a3605ae05f" )
+           "fdb9e7cf074074ded3defae0fd3d3baae3329627cb9134fe4db1261a6fac71aa" )
     endif()
   elseif ( WIN32 )
     if( 64_BIT_PLATFORM )
       set( LIBCLANG_DIRNAME "libclang-${CLANG_VERSION}-win64" )
       set( LIBCLANG_SHA256
-           "44bee5556423ab500093a10107c5974fc6335dee4d5abae770a3a0e52726b37f" )
+           "2d8bbbde2c7ab400d03a58126307419ee86aa02190ca13d73d81702d55c13f78" )
     else()
-      set( LIBCLANG_DIRNAME "libclang-${CLANG_VERSION}-win32" )
-      set( LIBCLANG_SHA256
-           "2546c0d1d97f36601ca9b5275ef202c0f37ae92719c66cc7617f92a01a1d1828" )
+      message( FATAL_ERROR
+        "No prebuilt Clang ${CLANG_VERSION} binaries for 32-bit Windows. "
+        "You'll have to compile Clang ${CLANG_VERSION} from source "
+        "or use your system libclang. "
+        "See the YCM docs for details on how to use a user-compiled libclang." )
     endif()
   elseif ( CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64.*|AARCH64.*)" )
     set( LIBCLANG_DIRNAME "libclang-${CLANG_VERSION}-aarch64-linux-gnu" )
     set( LIBCLANG_SHA256
-         "967d9c02d50e08d903c617b31d93a00f9dd5e2cff49888ee1535f0b62df4225d" )
+         "d6a83634f16538c762e28008d36d09c1c8365387b60fb7c4f908ffa4bb681316" )
   elseif ( CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm.*|ARM.*)" )
     set( LIBCLANG_DIRNAME "libclang-${CLANG_VERSION}-armv7a-linux-gnueabihf" )
     set( LIBCLANG_SHA256
-         "5af85baf95eac5c5a0d8a3570e329765fa233d644a2cf78e573d522a9daa21d4" )
+         "17ea0ca3717215ef3212be495b7bf65fc7fde013b846ce11202535d6eb26bc12" )
   elseif ( CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64)" )
     set( LIBCLANG_DIRNAME
          "libclang-${CLANG_VERSION}-x86_64-unknown-linux-gnu" )
     set( LIBCLANG_SHA256
-         "8131cab9402f768aab079b52afb2c5f84f8743925b3335f326165e86d2703844" )
+         "367ef2ffd1e92b52f3dcecc054108a438c3e2a8f6f165a3adafdcc88067f66cb" )
   else()
     message( FATAL_ERROR
       "No prebuilt Clang ${CLANG_VERSION} binaries for this system. "
