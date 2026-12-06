@@ -860,9 +860,9 @@ class SubcommandsTest( TestCase ):
          # Declared and canonical type
          # On Ns:: (Unknown)
          [ { 'line_num': 25, 'column_num':  3 }, 'Unknown type' ], # sic
-         # On Type (Type)
+         # On Type (Type). libclang 22+ no longer spells the qualifier here.
          [ { 'line_num': 25, 'column_num':  8 },
-           'Ns::Type => Ns::BasicType<char>' ],
+           'Type => Ns::BasicType<char>' ],
          # On "a" (Ns::Type)
          [ { 'line_num': 25, 'column_num': 15 },
            'Ns::Type => Ns::BasicType<char>' ],
