@@ -1824,3 +1824,75 @@ class LanguageServerCompleterTest( TestCase ):
     lsc._StopServerProcess( handle, 'test' )
     assert_that( handle.poll(), equal_to( -9 ) )
     handle.stdout.close()
+
+
+  @IsolatedYcmd()
+  def test_GetResponseRetryingIfContentModified( self, app ):
+    completer = MockCompleter()
+    content_modified = lsc.ResponseFailedException(
+      { 'code': lsp.Errors.ContentModified.code, 'message': 'modified' } )
+    other_error = lsc.ResponseFailedException(
+      { 'code': lsp.Errors.InternalError.code, 'message': 'broken' } )
+
+    def Request( request_id ):
+      return { 'id': request_id }
+
+    connection = completer.GetConnection()
+
+    # The server cancels the request because the file changed: try again, with
+    # a new request
+    with patch.object( connection,
+                       'GetResponse',
+                       side_effect = [ content_modified,
+                                       { 'result': 'ok' } ] ) as get_response:
+      assert_that(
+        completer._GetResponseRetryingIfContentModified( Request, 1 ),
+        equal_to( { 'result': 'ok' } ) )
+      first, second = get_response.call_args_list
+      assert_that( first[ 0 ][ 1 ][ 'id' ], equal_to( first[ 0 ][ 0 ] ) )
+      assert_that( second[ 0 ][ 1 ][ 'id' ], equal_to( second[ 0 ][ 0 ] ) )
+      assert_that( second[ 0 ][ 0 ], is_not( equal_to( first[ 0 ][ 0 ] ) ) )
+
+    # But not forever
+    with patch.object( connection,
+                       'GetResponse',
+                       side_effect = content_modified ) as get_response:
+      self.assertRaises( lsc.ResponseFailedException,
+                         completer._GetResponseRetryingIfContentModified,
+                         Request,
+                         1 )
+      assert_that( get_response.call_count, equal_to( 3 ) )
+
+    # Other errors aren't retried
+    with patch.object( connection,
+                       'GetResponse',
+                       side_effect = other_error ) as get_response:
+      self.assertRaises( lsc.ResponseFailedException,
+                         completer._GetResponseRetryingIfContentModified,
+                         Request,
+                         1 )
+      assert_that( get_response.call_count, equal_to( 1 ) )
+
+
+  @IsolatedYcmd()
+  def test_ComputeInlayHints_RetriesIfContentModified( self, app ):
+    completer = MockCompleter()
+    completer._server_capabilities = { 'inlayHintProvider': True }
+    completer._initialize_event.set()
+    request_data = RequestWrap( BuildRequest( filepath = '/foo',
+                                              contents = 'int x = f( 1 );' ) )
+    content_modified = lsc.ResponseFailedException(
+      { 'code': lsp.Errors.ContentModified.code, 'message': 'modified' } )
+    hints = { 'result': [ {
+      'position': { 'line': 0, 'character': 11 },
+      'label': 'a:',
+      'kind': 2,
+    } ] }
+
+    with patch.object( completer, '_ServerIsInitialized', return_value = True ):
+      with patch.object( completer, '_UpdateServerWithCurrentFileContents' ):
+        with patch.object( completer.GetConnection(),
+                           'GetResponse',
+                           side_effect = [ content_modified, hints ] ):
+          assert_that( completer.ComputeInlayHints( request_data ),
+                       contains_exactly( has_entries( { 'label': 'a:' } ) ) )
