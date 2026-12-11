@@ -1596,6 +1596,26 @@ class LanguageServerCompleter( Completer ):
     return result
 
 
+  def _GetResponseRetryingIfContentModified( self,
+                                             build_request,
+                                             timeout,
+                                             num_attempts = 3 ):
+    """Send the request built by |build_request| (passed a request id), and
+    return the response. The server cancels the request (with ContentModified)
+    if the file changes before it's done, so try again a few times."""
+    for attempt in range( num_attempts ):
+      request_id = self.GetConnection().NextRequestId()
+      try:
+        return self.GetConnection().GetResponse( request_id,
+                                                 build_request( request_id ),
+                                                 timeout )
+      except ResponseFailedException as e:
+        if ( e.error_code != lsp.Errors.ContentModified.code or
+             attempt == num_attempts - 1 ):
+          raise
+        LOGGER.debug( 'Content modified; retrying request' )
+
+
   def ComputeSemanticTokens( self, request_data ):
     if not self._initialize_event.wait( REQUEST_TIMEOUT_COMPLETION ):
       return {}
@@ -1612,14 +1632,11 @@ class LanguageServerCompleter( Completer ):
 
     self._UpdateServerWithCurrentFileContents( request_data )
 
-    request_id = self.GetConnection().NextRequestId()
-    body = lsp.SemanticTokens( request_id, range_supported, request_data )
-
-    for _ in RetryOnFailure( [ lsp.Errors.ContentModified ] ):
-      response = self._connection.GetResponse(
-        request_id,
-        body,
-        3 * REQUEST_TIMEOUT_COMPLETION )
+    response = self._GetResponseRetryingIfContentModified(
+      lambda request_id: lsp.SemanticTokens( request_id,
+                                             range_supported,
+                                             request_data ),
+      3 * REQUEST_TIMEOUT_COMPLETION )
 
     if response is None:
       return {}
@@ -1649,14 +1666,9 @@ class LanguageServerCompleter( Completer ):
       return []
 
     self._UpdateServerWithCurrentFileContents( request_data )
-    request_id = self.GetConnection().NextRequestId()
-    body = lsp.InlayHints( request_id, request_data )
-
-    for _ in RetryOnFailure( [ lsp.Errors.ContentModified ] ):
-      response = self._connection.GetResponse(
-        request_id,
-        body,
-        3 * REQUEST_TIMEOUT_COMPLETION )
+    response = self._GetResponseRetryingIfContentModified(
+      lambda request_id: lsp.InlayHints( request_id, request_data ),
+      3 * REQUEST_TIMEOUT_COMPLETION )
 
     if response is None:
       return []
@@ -4122,15 +4134,3 @@ def _ServerSupportsWorkspaceFoldersChangeNotif( server_capabilities ):
 def _IsCapabilityProvided( capabilities, query ):
   capability = capabilities.get( query )
   return bool( capability ) or capability == {}
-
-
-def RetryOnFailure( expected_error_codes, num_retries = 3 ):
-  for i in range( num_retries ):
-    try:
-      yield
-      break
-    except ResponseFailedException as e:
-      if i < ( num_retries - 1 ) and e.error_code in expected_error_codes:
-        continue
-      else:
-        raise
