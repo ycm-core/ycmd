@@ -235,6 +235,10 @@ def OnWindows():
   return platform.system() == 'Windows'
 
 
+def OnWoA():
+  return OnWindows() and platform.machine().lower().startswith( 'arm64' )
+
+
 def OnAArch64():
   return platform.machine().lower().startswith( 'aarch64' )
 
@@ -636,7 +640,12 @@ def GetCmakeCommonArgs( args ):
 
   # Set the architecture for the Visual Studio 16/17 generator.
   if OnWindows() and args.msvc >= 16 and not args.ninja and not IS_MSYS:
-    arch = 'x64' if IS_64BIT else 'Win32'
+    if OnWoA():
+      arch = 'ARM64'
+    elif IS_64BIT:
+      arch = 'x64'
+    else:
+      arch = 'Win32'
     cmake_args.extend( [ '-A', arch ] )
 
   cmake_args.extend( CustomPythonCmakeArgs( args ) )
@@ -1185,6 +1194,10 @@ def EnableTypeScriptCompleter( args ):
 
 def GetClangdTarget():
   if OnWindows():
+    if OnWoA():
+      return [
+        ( 'clangd-{version}-woa64',
+          '33b965780d42113fb0b450d7da6bfbbdc1dafd0f0f7c502e140d7bc41d7f0f1a' ) ]
     return [
       ( 'clangd-{version}-win64',
         '37201f60b2607a7f677f4b41791295a0927976def0ff90caeeee8a4a663dbf92' ) ]

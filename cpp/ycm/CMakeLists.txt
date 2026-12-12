@@ -43,7 +43,11 @@ if ( USE_CLANG_COMPLETER AND
            "fdb9e7cf074074ded3defae0fd3d3baae3329627cb9134fe4db1261a6fac71aa" )
     endif()
   elseif ( WIN32 )
-    if( 64_BIT_PLATFORM )
+    if ( "${CMAKE_SYSTEM_PROCESSOR}" MATCHES "^(ARM64.*|arm64.*)" )
+      set( LIBCLANG_DIRNAME "libclang-${CLANG_VERSION}-woa64" )
+      set( LIBCLANG_SHA256
+           "2c36162d57ed0956fe4e5c370452f91e7bc8456ab6cce6de725a39e7d8d80f41" )
+    elseif( 64_BIT_PLATFORM )
       set( LIBCLANG_DIRNAME "libclang-${CLANG_VERSION}-win64" )
       set( LIBCLANG_SHA256
            "2d8bbbde2c7ab400d03a58126307419ee86aa02190ca13d73d81702d55c13f78" )
